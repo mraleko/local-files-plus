@@ -156,7 +156,7 @@ const EXT_CSS = `
 .lfp-edit-desc-host {
   display: flex !important;
   flex-direction: column !important;
-  gap: 12px !important;
+  gap: 16px !important;
 }
 
 .lfp-edit-desc-host > textarea {
@@ -166,7 +166,7 @@ const EXT_CSS = `
 }
 
 .lfp-edit-desc-host > label {
-  top: 43px !important;
+  top: var(--lfp-desc-label-top, 47px) !important;
 }
 
 .lfp-edit-artist-wrap {
@@ -1500,6 +1500,16 @@ function enhanceEditDetailsModal(): void {
   if (descTextarea?.parentElement) {
     const descHost = descTextarea.parentElement;
     descHost.classList.add("lfp-edit-desc-host");
+    if (nameInput) {
+      const nameRect = nameInput.getBoundingClientRect();
+      const descRect = descHost.getBoundingClientRect();
+      const topGap = Math.round(descRect.top - nameRect.bottom);
+      if (topGap >= 6 && topGap <= 28) {
+        descHost.style.setProperty("gap", `${topGap}px`, "important");
+        const artistHeight = Math.round(nameRect.height) || 40;
+        descHost.style.setProperty("--lfp-desc-label-top", `${artistHeight + topGap - 9}px`);
+      }
+    }
     descHost.insertBefore(wrap, descHost.firstChild);
   } else if (nameInput?.parentElement) {
     nameInput.parentElement.parentElement?.insertBefore(
