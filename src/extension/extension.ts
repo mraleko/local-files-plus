@@ -29,6 +29,8 @@ const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
 const explicitPlaylistTrackUris = new Set<string>();
 // Preserves original sidebar text nodes so unmarking an album restores "Playlist • Owner" cleanly
 const sidebarOriginalText = new WeakMap<Text, string>();
+// Preserves original "Custom order" sort button text so unmarking an album restores it cleanly
+const sortButtonOriginalText = new WeakMap<Text, string>();
 // Tracks elements currently awaiting an async exact-match lookup so failed startup lookups can retry
 const inFlightArtistEls = new WeakSet<HTMLElement>();
 const inFlightAlbumEls = new WeakSet<HTMLElement>();
@@ -273,7 +275,10 @@ body.lfp-hide-playlist-numbers [data-lfp-track-num="true"] {
   opacity: 0 !important;
 }
 
-/* Album-style compact tracklist: hide per-track cover thumbnails inside Custom Albums */
+/* Album-style compact tracklist: hide per-track cover thumbnails, playlist controls, Date added, and Sort-by menu items inside Custom Albums */
+body.lfp-custom-album-page [data-lfp-album-hide-ctrl="true"],
+body.lfp-custom-album-page [data-lfp-hide-date-added="true"],
+body.lfp-custom-album-page [data-lfp-hide-sort-item="true"],
 body.lfp-custom-album-page [data-lfp-album-thumb="true"],
 body.lfp-custom-album-page .Root__main-view .main-trackList-rowImage,
 body.lfp-custom-album-page #main-view .main-trackList-rowImage,
@@ -282,6 +287,11 @@ body.lfp-custom-album-page .Root__main-view [role="grid"] [role="row"] [aria-col
 body.lfp-custom-album-page #main-view [role="grid"] [role="row"] [aria-colindex="2"] img,
 body.lfp-custom-album-page main [role="grid"] [role="row"] [aria-colindex="2"] img {
   display: none !important;
+}
+
+body.lfp-custom-album-page .lfp-ext-view-as-first {
+  border-top: none !important;
+  margin-top: 0 !important;
 }
 `;
 
@@ -943,6 +953,256 @@ function restoreNativePlaylistMetadata(headerRoot: HTMLElement): void {
     });
 }
 
+function isCompactTracklistMode(): boolean {
+  const rows = getVisibleTrackRows();
+  if (rows.length > 0) {
+    const h = rows[0].getBoundingClientRect().height;
+    if (h > 0) return h < 42;
+  }
+  return false;
+}
+
+function restoreSortButtonLabels(scope: HTMLElement): void {
+  const buttons = scope.querySelectorAll<HTMLElement>('[data-lfp-sort-btn="true"]');
+  for (const btn of buttons) {
+    const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const orig = sortButtonOriginalText.get(node);
+      if (orig !== undefined) {
+        if (node.nodeValue !== orig) node.nodeValue = orig;
+        sortButtonOriginalText.delete(node);
+      }
+    }
+    delete btn.dataset.lfpSortBtn;
+  }
+}
+
+/**
+ * Hides playlist-only controls on Custom Albums and matches regular Album right-side controls:
+ * - Hides "+ Add" and "Name & details" pill buttons (and their empty pill bar row)
+ * - Hides inline playlist Search button/input in the action bar (never touches global top search)
+ * - Renames the "Custom order" sort dropdown button to "List" / "Compact" (matching Albums)
+ */
+function enhanceCustomAlbumControls(headerRoot: HTMLElement, isAlbum: boolean): void {
+  if (!isAlbum) {
+    headerRoot
+      .querySelectorAll<HTMLElement>('[data-lfp-album-hide-ctrl="true"]')
+      .forEach((el) => delete el.dataset.lfpAlbumHideCtrl);
+    restoreSortButtonLabels(headerRoot);
+    return;
+  }
+
+  const tracklist = headerRoot.querySelector<HTMLElement>(
+    '[role="grid"], [data-testid="playlist-tracklist"]'
+  );
+
+  const isBeforeTracklist = (el: HTMLElement): boolean => {
+    if (!tracklist) return true;
+    if (tracklist.contains(el)) return false;
+    return (tracklist.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
+  };
+
+  const viewModeLabel = isCompactTracklistMode() ? "Compact" : "List";
+
+  // 1. Scan playlist controls above the tracklist
+  const pillButtons: HTMLElement[] = [];
+  const allButtons = headerRoot.querySelectorAll<HTMLElement>(
+    'button, a[role="button"], [role="button"]'
+  );
+
+  for (const btn of allButtons) {
+    if (btn.closest('[role="dialog"], [role="grid"], [data-testid="playlist-tracklist"]')) {
+      continue;
+    }
+    if (!isBeforeTracklist(btn)) continue;
+
+    const text = (btn.textContent ?? "").replace(/\s+/g, " ").trim();
+    const aria = (btn.getAttribute("aria-label") ?? "").trim();
+    const titleAttr = (btn.getAttribute("title") ?? "").trim();
+
+    // A. Hide "+ Add" and "Name & details" pill buttons
+    if (
+      !btn.closest('[data-testid="action-bar-row"]') &&
+      (/^(add|name\s*&\s*details)$/i.test(text) ||
+        (!text && /^(add|add songs|name\s*&\s*details)$/i.test(aria)))
+    ) {
+      btn.dataset.lfpAlbumHideCtrl = "true";
+      pillButtons.push(btn);
+      continue;
+    }
+
+    // B. Hide inline playlist search button in the action bar area
+    const searchLabel = aria || titleAttr;
+    const isPlaylistSearchBtn =
+      !btn.closest("header, #global-nav-bar, [data-testid='top-bar']") &&
+      (/^(search|filter)(\s+in\s+.*|\s+playlist)?$/i.test(searchLabel) ||
+        btn.matches(
+          '[data-testid*="search"], [data-testid*="filter"], .x-filterBox-expandButton, .x-filterBox-searchIconContainer'
+        ));
+
+    if (isPlaylistSearchBtn) {
+      const searchWrapper = btn.closest<HTMLElement>(
+        '[role="search"], .x-filterBox-filterInputContainer'
+      );
+      if (
+        searchWrapper &&
+        headerRoot.contains(searchWrapper) &&
+        !searchWrapper.querySelector('[data-testid="play-button"]')
+      ) {
+        searchWrapper.dataset.lfpAlbumHideCtrl = "true";
+      } else {
+        btn.dataset.lfpAlbumHideCtrl = "true";
+      }
+      continue;
+    }
+
+    // C. Rename "Custom order" / sort dropdown button -> "List" or "Compact" (matching Albums)
+    const isSortDropdownBtn =
+      btn.dataset.lfpSortBtn === "true" ||
+      btn.classList.contains("x-sortBox-sortDropdown") ||
+      (Boolean(btn.querySelector("svg")) &&
+        /^(custom order|title|artist|album|date added|duration|recently added|list|compact)$/i.test(
+          text
+        ));
+
+    if (isSortDropdownBtn) {
+      btn.dataset.lfpSortBtn = "true";
+      const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+      let tNode: Text | null;
+      while ((tNode = walker.nextNode() as Text | null)) {
+        const cur = (tNode.nodeValue ?? "").trim();
+        if (!cur) continue;
+        if (!sortButtonOriginalText.has(tNode)) {
+          sortButtonOriginalText.set(tNode, tNode.nodeValue ?? "");
+        }
+        if (cur !== viewModeLabel) {
+          tNode.nodeValue = viewModeLabel;
+        }
+        break;
+      }
+    }
+  }
+
+  // Also hide any `[role="search"]` / `.x-filterBox-filterInputContainer` inside the playlist page
+  headerRoot
+    .querySelectorAll<HTMLElement>('[role="search"], .x-filterBox-filterInputContainer')
+    .forEach((el) => {
+      if (
+        el.closest('[role="dialog"], header, #global-nav-bar, [data-testid="top-bar"]') ||
+        !isBeforeTracklist(el) ||
+        el.querySelector('[data-testid="play-button"]')
+      ) {
+        return;
+      }
+      el.dataset.lfpAlbumHideCtrl = "true";
+    });
+
+  // Hide the empty pill-bar container holding only "+ Add" and/or "Name & details"
+  const candidateParents = new Set<HTMLElement>();
+  for (const btn of pillButtons) {
+    if (btn.parentElement) candidateParents.add(btn.parentElement);
+  }
+
+  for (const parent of candidateParents) {
+    if (
+      parent === headerRoot ||
+      parent.contains(tracklist) ||
+      parent.querySelector('[data-testid="play-button"], [data-testid="action-bar-row"]')
+    ) {
+      continue;
+    }
+
+    const buttonsInside = Array.from(
+      parent.querySelectorAll<HTMLElement>('button, a[role="button"], [role="button"]')
+    );
+    const allHiddenPills =
+      buttonsInside.length > 0 &&
+      buttonsInside.every((b) => b.dataset.lfpAlbumHideCtrl === "true");
+
+    if (allHiddenPills) {
+      let target: HTMLElement = parent;
+      target.dataset.lfpAlbumHideCtrl = "true";
+      // Collapse any single-child wrapper div so no empty vertical gap remains
+      while (
+        target.parentElement &&
+        target.parentElement !== headerRoot &&
+        target.parentElement.children.length === 1 &&
+        !target.parentElement.contains(tracklist) &&
+        !target.parentElement.querySelector(
+          '[data-testid="play-button"], [data-testid="action-bar-row"], h1'
+        )
+      ) {
+        target = target.parentElement;
+        target.dataset.lfpAlbumHideCtrl = "true";
+      }
+    }
+  }
+}
+
+/**
+ * When clicking "List" / "Compact" on a Custom Album, hides the playlist "Sort by" section
+ * inside Spotify's open dropdown menu so it shows only "View as" (Compact / List) — matching
+ * native Spotify Album pages.
+ */
+function enhanceSortViewMenu(): void {
+  const isCustomAlbum = document.body.classList.contains("lfp-custom-album-page");
+
+  if (!isCustomAlbum) {
+    document
+      .querySelectorAll<HTMLElement>('[data-lfp-hide-sort-item="true"]')
+      .forEach((el) => delete el.dataset.lfpHideSortItem);
+    document
+      .querySelectorAll<HTMLElement>(".lfp-ext-view-as-first")
+      .forEach((el) => el.classList.remove("lfp-ext-view-as-first"));
+    return;
+  }
+
+  const menus = document.querySelectorAll<HTMLElement>(
+    '[role="menu"], #context-menu, [data-tippy-root]'
+  );
+
+  for (const menu of menus) {
+    let sortByEl: HTMLElement | null = null;
+    let viewAsEl: HTMLElement | null = null;
+
+    const walker = document.createTreeWalker(menu, NodeFilter.SHOW_TEXT);
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const val = (node.nodeValue ?? "").trim();
+      if (!val) continue;
+      if (!sortByEl && /^sort by$/i.test(val)) {
+        sortByEl = node.parentElement;
+      } else if (!viewAsEl && /^view as$/i.test(val)) {
+        viewAsEl = node.parentElement;
+      }
+      if (sortByEl && viewAsEl) break;
+    }
+
+    if (!sortByEl || !viewAsEl) continue;
+
+    // Climb from viewAsEl to the direct child of the lowest common ancestor of Sort by & View as
+    let viewAsBranch: HTMLElement = viewAsEl;
+    while (
+      viewAsBranch.parentElement &&
+      viewAsBranch.parentElement !== menu &&
+      !viewAsBranch.parentElement.contains(sortByEl)
+    ) {
+      viewAsBranch = viewAsBranch.parentElement;
+    }
+
+    const commonParent = viewAsBranch.parentElement;
+    if (!commonParent || !commonParent.contains(sortByEl)) continue;
+
+    viewAsBranch.classList.add("lfp-ext-view-as-first");
+
+    for (const child of Array.from(commonParent.children) as HTMLElement[]) {
+      if (child === viewAsBranch) break;
+      child.dataset.lfpHideSortItem = "true";
+    }
+  }
+}
+
 /**
  * Updates the native Spotify playlist header when marked as an Album:
  * 1. Displays "Album" instead of "Public Playlist" / "Private Playlist" / "Playlist".
@@ -982,7 +1242,10 @@ function enhancePlaylistHeader(playlistUri: string): void {
     }
   }
 
-  // 2. Metadata row formatting (match regular Album header except for year)
+  // 2. Playlist-only controls ("+ Add", "Name & details", inline playlist search)
+  enhanceCustomAlbumControls(headerRoot, isAlbum);
+
+  // 3. Metadata row formatting (match regular Album header except for year)
   if (!isAlbum) {
     restoreNativePlaylistMetadata(headerRoot);
     return;
@@ -1814,10 +2077,162 @@ function tagRowCoverThumbnail(row: HTMLElement, artistEl: HTMLElement): void {
   }
 }
 
+function clearDateAddedOverrides(scope: HTMLElement): void {
+  scope
+    .querySelectorAll<HTMLElement>('[data-lfp-hide-date-added="true"]')
+    .forEach((el) => delete el.dataset.lfpHideDateAdded);
+  scope.querySelectorAll<HTMLElement>("[data-lfp-date-grid]").forEach((el) => {
+    el.style.removeProperty("grid-template-columns");
+    delete el.dataset.lfpDateGrid;
+  });
+}
+
+function findGridContainerForCell(
+  cell: HTMLElement,
+  boundary: HTMLElement
+): { gridEl: HTMLElement; directCell: HTMLElement } | null {
+  let directCell = cell;
+  let parent = cell.parentElement;
+  while (parent && parent !== boundary) {
+    const cs = getComputedStyle(parent);
+    if (cs.display === "grid" || cs.display === "inline-grid") {
+      return { gridEl: parent, directCell };
+    }
+    directCell = parent;
+    parent = parent.parentElement;
+  }
+  if (parent === boundary) {
+    const cs = getComputedStyle(boundary);
+    if (cs.display === "grid" || cs.display === "inline-grid") {
+      return { gridEl: boundary, directCell };
+    }
+  }
+  return null;
+}
+
+function applyCollapsedDateAddedGrid(gridEl: HTMLElement, totalCols: number): void {
+  const key = String(totalCols);
+  if (gridEl.dataset.lfpDateGrid === key) return;
+
+  if (!gridEl.dataset.lfpOrigFirstCol) {
+    const firstTrack = getComputedStyle(gridEl).gridTemplateColumns.trim().split(/\s+/)[0] ?? "";
+    const parsedPx = Number.parseFloat(firstTrack);
+    gridEl.dataset.lfpOrigFirstCol =
+      Number.isFinite(parsedPx) && parsedPx >= 12 && parsedPx <= 48
+        ? `${Math.round(parsedPx)}px`
+        : "16px";
+  }
+
+  const firstCol = gridEl.dataset.lfpOrigFirstCol || "16px";
+  let template = "";
+  if (totalCols === 5) {
+    // #, Title, Album, [Date added hidden], Duration -> 4 visible columns
+    template = `[index] ${firstCol} [first] minmax(120px, 6fr) [var1] minmax(120px, 4fr) [last] minmax(120px, 1fr)`;
+  } else if (totalCols === 6) {
+    // #, Title, Album, Added by, [Date added hidden], Duration -> 5 visible columns
+    template = `[index] ${firstCol} [first] minmax(120px, 6fr) [var1] minmax(120px, 4fr) [var2] minmax(120px, 3fr) [last] minmax(120px, 1fr)`;
+  } else if (totalCols === 4) {
+    // #, Title, [Date added hidden], Duration -> 3 visible columns
+    template = `[index] ${firstCol} [first] minmax(120px, 6fr) [last] minmax(120px, 1fr)`;
+  }
+
+  if (template) {
+    gridEl.style.setProperty("grid-template-columns", template, "important");
+    gridEl.dataset.lfpDateGrid = key;
+  }
+}
+
+/**
+ * Hides the "Date added" column header and corresponding cell on every track row
+ * for playlists marked as Custom Albums, collapsing the CSS Grid cleanly so
+ * track durations stay right-aligned. Safely restores when unmarked or when Spotify
+ * already hides "Date added" on narrow windows.
+ */
+function enhanceDateAddedColumn(isCustomAlbum: boolean, rows: HTMLElement[]): void {
+  const mainRoot =
+    document.querySelector<HTMLElement>(".Root__main-view, #main-view, main") ?? document.body;
+
+  if (!isCustomAlbum) {
+    clearDateAddedOverrides(mainRoot);
+    return;
+  }
+
+  const colHeaders = Array.from(
+    mainRoot.querySelectorAll<HTMLElement>('[role="columnheader"], .main-trackList-columnHeader')
+  );
+
+  let dateHeaderEl: HTMLElement | null = null;
+  let dateColIndex: string | null = null;
+
+  for (const ch of colHeaders) {
+    const text = (ch.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (/^date added$/i.test(text)) {
+      dateHeaderEl = ch;
+      dateColIndex =
+        ch.getAttribute("aria-colindex") ??
+        ch.closest("[aria-colindex]")?.getAttribute("aria-colindex") ??
+        null;
+      break;
+    }
+  }
+
+  // If Spotify isn't rendering a "Date added" column (e.g. narrow window), restore untouched
+  if (!dateHeaderEl) {
+    clearDateAddedOverrides(mainRoot);
+    return;
+  }
+
+  const headerInfo = findGridContainerForCell(dateHeaderEl, mainRoot);
+  if (!headerInfo) return;
+
+  const { gridEl: headerGrid, directCell: headerCell } = headerInfo;
+  if (!dateColIndex) {
+    const idx = Array.from(headerGrid.children).indexOf(headerCell);
+    if (idx >= 0) dateColIndex = String(idx + 1);
+  }
+  if (!dateColIndex) return;
+
+  const totalCols = headerGrid.children.length;
+  headerCell.dataset.lfpHideDateAdded = "true";
+  applyCollapsedDateAddedGrid(headerGrid, totalCols);
+
+  const numericIndex = Number.parseInt(dateColIndex, 10);
+
+  for (const row of rows) {
+    let cell = row.querySelector<HTMLElement>(`[aria-colindex="${dateColIndex}"]`);
+    let rowInfo = cell ? findGridContainerForCell(cell, row) : null;
+
+    if (!rowInfo && Number.isFinite(numericIndex) && numericIndex > 0) {
+      const candidateGrid =
+        (getComputedStyle(row).display.includes("grid") ? row : null) ??
+        (row.firstElementChild instanceof HTMLElement &&
+        getComputedStyle(row.firstElementChild).display.includes("grid")
+          ? row.firstElementChild
+          : null);
+      const positionalCell = candidateGrid?.children[numericIndex - 1] as HTMLElement | undefined;
+      if (candidateGrid && positionalCell) {
+        rowInfo = { gridEl: candidateGrid, directCell: positionalCell };
+      }
+    }
+
+    if (!rowInfo) continue;
+
+    // Clear stale flags on other cells in case virtualized columns shifted
+    for (const child of Array.from(rowInfo.gridEl.children) as HTMLElement[]) {
+      if (child !== rowInfo.directCell && child.dataset.lfpHideDateAdded) {
+        delete child.dataset.lfpHideDateAdded;
+      }
+    }
+
+    rowInfo.directCell.dataset.lfpHideDateAdded = "true";
+    applyCollapsedDateAddedGrid(rowInfo.gridEl, totalCols);
+  }
+}
+
 /**
  * Enhances all currently rendered track rows on Playlist pages and Local Files pages:
  * 1. Marks numeric index spans in column 1 so regular playlists hide numbers cleanly.
- * 2. Hides per-track cover thumbnails inside Custom Albums (album-style compact tracklist).
+ * 2. Hides per-track cover thumbnails and "Date added" inside Custom Albums.
  * 3. Injects Explicit (E) badges directly inline before the artist name.
  * 4. Turns exact-matching local file artist & album text into clickable Spotify links.
  */
@@ -1839,6 +2254,10 @@ function enhanceVisibleTrackRows(): void {
 
   const forceExplicit = Boolean(playlistUri) && store.isPlaylistExplicit(playlistUri!);
   const rows = getVisibleTrackRows();
+
+  if (playlistUri) {
+    enhanceDateAddedColumn(isCustomAlbum, rows);
+  }
 
   for (const row of rows) {
     // --- 0. Tag pure numeric track index elements in col 1 (never touches play button or playing icon) ---
@@ -2168,6 +2587,7 @@ function enhanceEditDetailsModal(): void {
       updateBackToAlbumsButton();
       enhanceLibrarySidebar();
       enhanceVisibleTrackRows();
+      enhanceSortViewMenu();
       enhanceNowPlayingBar();
       enhanceEditDetailsModal();
     });
