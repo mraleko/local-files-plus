@@ -808,6 +808,116 @@ export async function fetchPlaylistDetails(
 }
 
 /**
+ * Creates a new Spotify playlist containing all indexed local files whose album tag
+ * exact-matches `albumName` (strictly via Spotify's internal LocalFilesAPI/RootlistAPI/PlaylistAPI —
+ * never reads or modifies files on disk).
+ */
+export async function createAlbumPlaylistFromLocalTag(
+  albumName: string,
+  fallbackTrackUris: string[] = []
+): Promise<{ playlistUri: string; trackCount: number; derivedArtist: string } | null> {
+  const normAlbum = normalizeExact(albumName);
+  if (!normAlbum) return null;
+
+  const matchedTracks: UnifiedTrack[] = [];
+  const seenUris = new Set<string>();
+
+  // 1. Query Spotify's indexed Local Files via LocalFilesAPI.getTracks()
+  try {
+    const rawLocal = await Spicetify.Platform?.LocalFilesAPI?.getTracks?.();
+    const rawItems: any[] = Array.isArray(rawLocal)
+      ? rawLocal
+      : Array.isArray(rawLocal?.items)
+      ? rawLocal.items
+      : [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const normalized = normalizeTrackItem(rawItems[i], i);
+      if (!normalized || seenUris.has(normalized.uri)) continue;
+      if (normalizeExact(normalized.albumName) === normAlbum) {
+        seenUris.add(normalized.uri);
+        matchedTracks.push(normalized);
+      }
+    }
+  } catch (err) {
+    console.debug("[Local Files +] LocalFilesAPI.getTracks failed:", err);
+  }
+
+  // Fallback: decode any visible local track URIs passed in by the caller
+  if (matchedTracks.length === 0) {
+    for (let i = 0; i < fallbackTrackUris.length; i++) {
+      const uri = fallbackTrackUris[i];
+      if (!uri || seenUris.has(uri) || !isLocalTrackUri(uri)) continue;
+      const parsed = parseLocalUri(uri);
+      if (parsed && normalizeExact(parsed.album) === normAlbum) {
+        seenUris.add(uri);
+        matchedTracks.push({
+          uid: `${uri}::${i}`,
+          uri,
+          name: parsed.track || "Unknown Track",
+          artists: parsed.artist ? [{ name: parsed.artist, uri: null }] : [],
+          albumName: parsed.album,
+          albumUri: null,
+          durationMs: parsed.durationSec * 1000,
+          isLocal: true,
+          nativeExplicit: false,
+          imageUrl: null,
+        });
+      }
+    }
+  }
+
+  if (matchedTracks.length === 0) return null;
+
+  const trackUris = matchedTracks.map((t) => t.uri);
+  const derivedArtist = derivePrimaryArtistFromTracks(matchedTracks, "");
+
+  // 2. Create a new playlist via RootlistAPI.createPlaylist
+  let createdUri: string | null = null;
+  const rootlistApi = Spicetify.Platform?.RootlistAPI;
+  if (rootlistApi?.createPlaylist) {
+    for (const args of [
+      [albumName.trim(), { before: "start" }],
+      [albumName.trim(), {}],
+      [albumName.trim()],
+    ] as const) {
+      try {
+        const res = await (rootlistApi.createPlaylist as (...a: any[]) => Promise<any>)(...args);
+        const rawUri = typeof res === "string" ? res : res?.uri ?? res?.playlistUri ?? "";
+        const canonical = normalizePlaylistUri(String(rawUri));
+        if (canonical) {
+          createdUri = canonical;
+          break;
+        }
+      } catch {
+        // Try next arg signature
+      }
+    }
+  }
+
+  if (!createdUri) return null;
+
+  // 3. Add all matching local file URIs via PlaylistAPI.add (supports spotify:local: URIs!)
+  const playlistApi = Spicetify.Platform?.PlaylistAPI;
+  if (playlistApi?.add) {
+    // Batch in chunks of 100 for reliability
+    for (let offset = 0; offset < trackUris.length; offset += 100) {
+      const batch = trackUris.slice(offset, offset + 100);
+      try {
+        await playlistApi.add(createdUri, batch, { after: "end" });
+      } catch {
+        await playlistApi.add(createdUri, batch, {});
+      }
+    }
+  }
+
+  return {
+    playlistUri: createdUri,
+    trackCount: trackUris.length,
+    derivedArtist,
+  };
+}
+
+/**
  * Reorders a single track inside a Spotify playlist (supports local files via PlaylistAPI.move).
  */
 export async function reorderPlaylistTrack(

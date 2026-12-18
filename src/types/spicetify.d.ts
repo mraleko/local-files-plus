@@ -190,6 +190,7 @@ declare namespace Spicetify {
     };
     RootlistAPI?: {
       getContents?: (options?: Record<string, any>) => Promise<any>;
+      createPlaylist?: (name: string, options?: Record<string, any>) => Promise<any>;
     };
     PlaylistAPI?: {
       getContents?: (uri: string, options?: Record<string, any>) => Promise<any>;
@@ -199,6 +200,7 @@ declare namespace Spicetify {
         contentOptions?: Record<string, any>
       ) => Promise<any>;
       getMetadata?: (uri: string) => Promise<any>;
+      add?: (uri: string, uris: string[], options?: Record<string, any>) => Promise<any>;
       move?: (...args: any[]) => Promise<any>;
       reorder?: (...args: any[]) => Promise<any>;
     };

@@ -14,6 +14,7 @@ import {
   resolveArtistSegmentsWithStatus,
 } from "../core/resolver";
 import {
+  createAlbumPlaylistFromLocalTag,
   derivePrimaryArtistFromTracks,
   fetchArtistMoreReleases,
   fetchArtistNpvProfile,
@@ -227,12 +228,17 @@ const EXT_CSS = `
 
 .lfp-edit-artist-wrap {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   flex-shrink: 0;
   width: 100%;
   box-sizing: border-box;
 }
 
 .lfp-edit-artist-input {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   height: 40px;
   padding: 0 12px;
@@ -245,6 +251,11 @@ const EXT_CSS = `
   box-sizing: border-box;
   outline: none;
   transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.lfp-edit-year-input {
+  flex: 0 0 84px;
+  width: 84px;
 }
 
 .lfp-edit-artist-input::placeholder {
@@ -989,6 +1000,48 @@ function registerContextMenus(): void {
       }
     },
     isSingleLocalTrack
+  ).register();
+
+  // --- Local Files page: One-click "Create album" from local tracks sharing the same album tag ---
+  new Spicetify.ContextMenu.Item(
+    "Create album",
+    async (uris) => {
+      const parsed = parseLocalUri(uris[0]);
+      const albumName = parsed?.album?.trim() ?? "";
+      if (!albumName) {
+        Spicetify.showNotification("This local file has no album tag.", true);
+        return;
+      }
+
+      Spicetify.showNotification(`Creating album "${albumName}"...`);
+      const visibleUris = getVisibleTrackRows()
+        .map((r) => getRowItemUri(r))
+        .filter((u): u is string => Boolean(u && isLocalTrackUri(u)));
+      if (!visibleUris.includes(uris[0])) visibleUris.push(uris[0]);
+
+      const created = await createAlbumPlaylistFromLocalTag(albumName, visibleUris);
+      if (!created) {
+        Spicetify.showNotification(`Could not create album "${albumName}".`, true);
+        return;
+      }
+
+      store.updateCustomAlbum(created.playlistUri, {
+        isAlbum: true,
+        cachedName: albumName,
+        derivedArtist: created.derivedArtist || parsed?.artist || undefined,
+      });
+      Spicetify.showNotification(
+        `Created album "${albumName}" (${created.trackCount} ${
+          created.trackCount === 1 ? "song" : "songs"
+        })`
+      );
+      navigateToUri(created.playlistUri);
+      void syncPlaylistMetadata(created.playlistUri);
+    },
+    (uris) =>
+      isLocalFilesPage() &&
+      isSingleLocalTrack(uris) &&
+      Boolean(parseLocalUri(uris[0])?.album?.trim())
   ).register();
 }
 
@@ -2068,6 +2121,7 @@ function enhancePlaylistHeader(playlistUri: string): void {
 
   const cfg = store.getAlbumConfig(playlistUri);
   const artistName = (cfg?.customArtist || cfg?.derivedArtist || "").trim();
+  const releaseYear = (cfg?.releaseYear || "").trim();
   const resolvedArtist = artistName ? getOrResolveHeaderArtist(artistName) : null;
   const segments: ArtistSegment[] = resolvedArtist?.segments.length
     ? resolvedArtist.segments
@@ -2100,6 +2154,7 @@ function enhancePlaylistHeader(playlistUri: string): void {
   const renderSignature = [
     playlistUri,
     artistName,
+    releaseYear,
     avatarUrl,
     segments.map((s) => `${s.text}=${s.uri ?? ""}`).join("|"),
     statsText,
@@ -2180,9 +2235,25 @@ function enhancePlaylistHeader(playlistUri: string): void {
     albumMetaEl!.appendChild(span);
   });
 
-  // Separator + regular album song count & duration (no year)
-  if (statsText) {
+  // Optional release year (only shown when explicitly entered in Edit details)
+  if (releaseYear) {
     if (segments.length > 0) {
+      const yearDot = document.createElement("span");
+      yearDot.className = "lfp-ext-album-meta-dot";
+      yearDot.setAttribute("aria-hidden", "true");
+      yearDot.textContent = "•";
+      albumMetaEl.appendChild(yearDot);
+    }
+
+    const yearSpan = document.createElement("span");
+    yearSpan.className = "lfp-ext-album-meta-stats";
+    yearSpan.textContent = releaseYear;
+    albumMetaEl.appendChild(yearSpan);
+  }
+
+  // Separator + regular album song count & duration
+  if (statsText) {
+    if (segments.length > 0 || releaseYear) {
       const dot = document.createElement("span");
       dot.className = "lfp-ext-album-meta-dot";
       dot.setAttribute("aria-hidden", "true");
@@ -3630,6 +3701,10 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
             )
           : activeTrackExplicit;
         syncQueueRowExplicit(row, shouldExplicit);
+        const npArtistEl = findQueueRowArtistElement(row);
+        if (npArtistEl && !npArtistEl.querySelector("a") && !npArtistEl.closest("a")) {
+          void enhanceLocalArtistElement(npArtistEl);
+        }
       } else if (currentMarker.kind === "next-from") {
         const nextFromUri =
           currentMarker.nextFromUri ??
@@ -3652,6 +3727,10 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
             ? store.isTrackExplicit(rowUri, nextFromUri, false)
             : nextFromExplicit);
         syncQueueRowExplicit(row, shouldExplicit);
+        const nfArtistEl = findQueueRowArtistElement(row);
+        if (nfArtistEl && !nfArtistEl.querySelector("a") && !nfArtistEl.closest("a")) {
+          void enhanceLocalArtistElement(nfArtistEl);
+        }
       }
     }
 
@@ -3723,6 +3802,15 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
 
   // Render native-matching "About the artist", "On tour", and "Merch" cards for local files
   renderLocalFileNpvArtistCards(rightSidebar, primaryNpvImg, nextInQueueCard, activeItem);
+
+  // Make the plain-text artist subtitle below the track title clickable on local files in NPV
+  enhanceNpvLocalArtistSubtitle(
+    rightSidebar,
+    primaryNpvImg,
+    nextInQueueCard,
+    npvStopHeading,
+    activeItem
+  );
 
   rightSidebar
     .querySelectorAll<HTMLImageElement>("img[data-lfp-applied-cover]")
@@ -4154,7 +4242,7 @@ function enhanceNpvNextInQueueCard(
     overriddenImgs.add(cardImg);
   }
 
-  // Also sync Explicit (E) badge on the Next in queue track row for explicit albums/playlists
+  // Also sync Explicit (E) badge and exact-match local artist link on the Next in queue row
   if (cardImg) {
     const row = findRowForQueueImage(cardImg, nextInQueueCard, []);
     const rowUri = getRowItemUri(row) ?? (nextUri || null);
@@ -4164,6 +4252,51 @@ function enhanceNpvNextInQueueCard(
         : isNextInAlbum && contextPlaylistUri && store.isPlaylistExplicit(contextPlaylistUri)
     );
     syncQueueRowExplicit(row, shouldExplicit);
+    const nextArtistEl = findQueueRowArtistElement(row);
+    if (nextArtistEl && !nextArtistEl.querySelector("a") && !nextArtistEl.closest("a")) {
+      void enhanceLocalArtistElement(nextArtistEl);
+    }
+  }
+}
+
+/**
+ * Turns the plain-text artist subtitle right below the active song title in the
+ * right-side Now Playing View into a clickable exact-match artist link for local files.
+ */
+function enhanceNpvLocalArtistSubtitle(
+  rightSidebar: HTMLElement,
+  primaryNpvImg: HTMLImageElement | null,
+  nextInQueueCard: HTMLElement | null,
+  npvStopHeading: HTMLElement | null,
+  activeItem: any
+): void {
+  const isLocal = Boolean(
+    activeItem?.isLocal || (activeItem?.uri && isLocalTrackUri(activeItem.uri))
+  );
+  if (!isLocal) return;
+
+  const expectedArtist = normalizeExact(getLocalTrackArtistName(activeItem));
+  if (!expectedArtist) return;
+
+  const injectedCards = rightSidebar.querySelector<HTMLElement>('[data-lfp-npv-cards="true"]');
+  const walker = document.createTreeWalker(rightSidebar, NodeFilter.SHOW_TEXT);
+  let node: Text | null;
+
+  while ((node = walker.nextNode() as Text | null)) {
+    const parent = node.parentElement;
+    if (!parent) continue;
+    if (parent.closest('[data-lfp-npv-cards="true"], [data-lfp-multi-for="true"]')) continue;
+    if (nextInQueueCard && nextInQueueCard.contains(parent)) continue;
+    if (primaryNpvImg && !isBeforeInDom(primaryNpvImg, parent)) continue;
+    if (injectedCards && !isBeforeInDom(parent, injectedCards)) continue;
+    if (npvStopHeading && !isBeforeInDom(parent, npvStopHeading)) continue;
+    if (parent.querySelector("a") || parent.closest("a")) continue;
+
+    const val = normalizeExact(node.nodeValue ?? "");
+    if (val && val === expectedArtist) {
+      void enhanceLocalArtistElement(parent);
+      return;
+    }
   }
 }
 
@@ -4345,19 +4478,34 @@ function enhanceEditDetailsModal(): void {
   input.autocomplete = "off";
   input.spellcheck = false;
 
-  // Match the Name input's exact computed styling so it looks 100% native
+  const yearInput = document.createElement("input");
+  yearInput.id = "lfp-edit-album-year-input";
+  yearInput.type = "text";
+  yearInput.className = "lfp-edit-artist-input lfp-edit-year-input";
+  yearInput.value = cfg.releaseYear || "";
+  yearInput.placeholder = "Year";
+  yearInput.setAttribute("aria-label", "Release year");
+  yearInput.inputMode = "numeric";
+  yearInput.maxLength = 4;
+  yearInput.autocomplete = "off";
+  yearInput.spellcheck = false;
+
+  // Match the Name input's exact computed styling so both inputs look 100% native
   if (nameInput) {
     const cs = getComputedStyle(nameInput);
-    if (cs.height && cs.height !== "auto") input.style.height = cs.height;
-    if (cs.borderRadius) input.style.borderRadius = cs.borderRadius;
-    if (cs.padding) input.style.padding = cs.padding;
-    if (cs.fontSize) input.style.fontSize = cs.fontSize;
-    if (cs.backgroundColor) input.style.backgroundColor = cs.backgroundColor;
+    for (const el of [input, yearInput]) {
+      if (cs.height && cs.height !== "auto") el.style.height = cs.height;
+      if (cs.borderRadius) el.style.borderRadius = cs.borderRadius;
+      if (cs.padding) el.style.padding = cs.padding;
+      if (cs.fontSize) el.style.fontSize = cs.fontSize;
+      if (cs.backgroundColor) el.style.backgroundColor = cs.backgroundColor;
+    }
   }
 
   const commitArtist = () => {
     if (!targetUri) return;
     const nextVal = input.value.trim();
+    const nextYear = yearInput.value.replace(/[^\d]/g, "").slice(0, 4);
     const nextName = nameInput?.value?.trim();
     const currentCfg = store.getAlbumConfig(targetUri);
     const derived = currentCfg?.derivedArtist ?? "";
@@ -4368,26 +4516,30 @@ function enhanceEditDetailsModal(): void {
 
     store.updateCustomAlbum(targetUri, {
       customArtist: shouldClearCustom ? undefined : nextVal,
+      releaseYear: nextYear || undefined,
       ...(nextName ? { cachedName: nextName } : {}),
     });
   };
 
   // Prevent Space / letter keys from triggering Spotify's global playback shortcuts while typing
-  for (const evtName of ["keydown", "keyup", "keypress"] as const) {
-    input.addEventListener(evtName, (e) => {
-      if (e.key === "Escape") return;
-      e.stopPropagation();
-      if (evtName === "keydown" && e.key === "Enter") {
-        e.preventDefault();
-        commitArtist();
-        if (saveBtn) {
-          saveBtn.click();
+  for (const field of [input, yearInput]) {
+    for (const evtName of ["keydown", "keyup", "keypress"] as const) {
+      field.addEventListener(evtName, (e) => {
+        if (e.key === "Escape") return;
+        e.stopPropagation();
+        if (evtName === "keydown" && e.key === "Enter") {
+          e.preventDefault();
+          commitArtist();
+          if (saveBtn) {
+            saveBtn.click();
+          }
         }
-      }
-    });
+      });
+    }
   }
 
   wrap.appendChild(input);
+  wrap.appendChild(yearInput);
 
   // Hook Save button & enclosing form submission so clicking Save persists artist too
   if (saveBtn) {
