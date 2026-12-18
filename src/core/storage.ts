@@ -254,11 +254,27 @@ export class LocalFilesPlusStore {
     return updated;
   }
 
-  toggleTrackExplicit(trackUri: string, currentEffectiveExplicit: boolean): boolean {
+  toggleTrackExplicit(
+    trackUri: string,
+    currentEffectiveExplicit: boolean,
+    playlistUri?: string | null,
+    nativeExplicit = false
+  ): boolean {
     if (!trackUri) return false;
     const state = this.getState();
     const nextValue = !currentEffectiveExplicit;
-    state.explicitTracks[trackUri] = nextValue;
+
+    const canonicalPl = playlistUri ? normalizePlaylistUri(playlistUri) : null;
+    const inheritedExplicit = Boolean(
+      (canonicalPl && state.albums[canonicalPl]?.isExplicit) || nativeExplicit
+    );
+
+    if (nextValue === inheritedExplicit) {
+      delete state.explicitTracks[trackUri];
+    } else {
+      state.explicitTracks[trackUri] = nextValue;
+    }
+
     this.saveState(state);
     return nextValue;
   }
@@ -267,6 +283,20 @@ export class LocalFilesPlusStore {
     const state = this.getState();
     if (trackUri in state.explicitTracks) {
       delete state.explicitTracks[trackUri];
+      this.saveState(state);
+    }
+  }
+
+  clearTrackExplicitOverrides(trackUris: Iterable<string>): void {
+    const state = this.getState();
+    let changed = false;
+    for (const uri of trackUris) {
+      if (uri && uri in state.explicitTracks) {
+        delete state.explicitTracks[uri];
+        changed = true;
+      }
+    }
+    if (changed) {
       this.saveState(state);
     }
   }

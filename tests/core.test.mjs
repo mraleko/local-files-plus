@@ -184,8 +184,20 @@ test("LocalFilesPlusStore handles custom albums, explicit propagation, overrides
   assert.equal(store.isTrackExplicit(localTrack, plUri, false), true);
 
   // Per-track override can still explicitly turn a single track off
-  assert.equal(store.toggleTrackExplicit(localTrack, true), false);
+  assert.equal(store.toggleTrackExplicit(localTrack, true, plUri), false);
   assert.equal(store.isTrackExplicit(localTrack, plUri, false), false);
+
+  // Toggling that track back to match its explicit album clears the sticky override
+  assert.equal(store.toggleTrackExplicit(localTrack, false, plUri), true);
+  assert.equal(localTrack in store.getState().explicitTracks, false);
+
+  // Setting an override and then clearing playlist track overrides restores album-wide control
+  assert.equal(store.toggleTrackExplicit(localTrack, true, plUri), false);
+  assert.equal(store.isTrackExplicit(localTrack, plUri, false), false);
+  store.clearTrackExplicitOverrides([localTrack]);
+  assert.equal(store.isTrackExplicit(localTrack, plUri, false), true);
+  // Put back per-track override to test backup/restore below
+  assert.equal(store.toggleTrackExplicit(localTrack, true, plUri), false);
 
   // Export & import into a fresh store preserves state cleanly
   const backup = store.exportJson();

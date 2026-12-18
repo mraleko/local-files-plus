@@ -630,12 +630,33 @@ function registerContextMenus(): void {
     }
   ).register();
 
+  const clearPlaylistTrackExplicitOverrides = (playlistUri: string): void => {
+    const known = new Set<string>(customAlbumTrackUris.get(playlistUri) ?? []);
+    if (getCurrentPlaylistUriFromPath() === playlistUri) {
+      for (const row of getVisibleTrackRows()) {
+        const uri = getRowItemUri(row);
+        if (uri) known.add(uri);
+      }
+    }
+    if (known.size > 0) {
+      store.clearTrackExplicitOverrides(known);
+    }
+    // Also fetch full playlist tracks so any off-screen / unhydrated songs lose stale overrides too
+    void fetchPlaylistDetails(playlistUri).then((details) => {
+      if (!details || details.tracks.length === 0) return;
+      const uris = details.tracks.map((t) => t.uri).filter(Boolean);
+      customAlbumTrackUris.set(playlistUri, new Set(uris));
+      store.clearTrackExplicitOverrides(uris);
+    });
+  };
+
   // --- Playlist: Mark / Remove explicit ---
   new Spicetify.ContextMenu.Item(
     "Mark explicit",
     (uris) => {
       const playlistUri = getSinglePlaylist(uris);
       if (!playlistUri) return;
+      clearPlaylistTrackExplicitOverrides(playlistUri);
       store.updateCustomAlbum(playlistUri, { isExplicit: true });
       Spicetify.showNotification("Marked all songs explicit");
       void syncPlaylistMetadata(playlistUri);
@@ -651,6 +672,7 @@ function registerContextMenus(): void {
     (uris) => {
       const playlistUri = getSinglePlaylist(uris);
       if (!playlistUri) return;
+      clearPlaylistTrackExplicitOverrides(playlistUri);
       store.updateCustomAlbum(playlistUri, { isExplicit: false });
       Spicetify.showNotification("Removed explicit tag");
     },
@@ -664,7 +686,7 @@ function registerContextMenus(): void {
   new Spicetify.ContextMenu.Item(
     "Mark explicit",
     (uris) => {
-      store.toggleTrackExplicit(uris[0], false);
+      store.toggleTrackExplicit(uris[0], false, getCurrentPlaylistUriFromPath());
       Spicetify.showNotification("Marked song explicit");
     },
     (uris) => {
@@ -677,7 +699,7 @@ function registerContextMenus(): void {
   new Spicetify.ContextMenu.Item(
     "Remove explicit",
     (uris) => {
-      store.toggleTrackExplicit(uris[0], true);
+      store.toggleTrackExplicit(uris[0], true, getCurrentPlaylistUriFromPath());
       Spicetify.showNotification("Removed explicit tag");
     },
     (uris) => {
