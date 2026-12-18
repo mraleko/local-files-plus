@@ -39,6 +39,11 @@ const EXT_CSS = `
   --lfp-e-font-size: 9px;
   --lfp-e-font-weight: 700;
   --lfp-e-font-family: inherit;
+  --lfp-e-gap: 4px;
+}
+
+.lfp-ext-grid-has-badge {
+  column-gap: var(--lfp-e-gap) !important;
 }
 
 .lfp-ext-badge-slot {
@@ -76,7 +81,7 @@ const EXT_CSS = `
 }
 
 .lfp-ext-explicit-badge--inline {
-  margin-right: 6px !important;
+  margin-right: var(--lfp-e-gap) !important;
 }
 
 .lfp-ext-explicit-badge--svg {
@@ -836,6 +841,7 @@ function syncNativeExplicitBadgeStyle(): void {
         if (svgColor) {
           document.documentElement.style.setProperty("--lfp-e-color", svgColor);
         }
+        syncNativeExplicitGap(el, svgRect);
         nativeExplicitSvgHtml = svg.outerHTML;
         nativeExplicitSynced = true;
         // Upgrade any already-injected badges on screen to the exact native SVG
@@ -874,9 +880,22 @@ function syncNativeExplicitBadgeStyle(): void {
       if (cs.fontFamily) {
         rootStyle.setProperty("--lfp-e-font-family", cs.fontFamily);
       }
+      syncNativeExplicitGap(el, boxRect);
       nativeExplicitSynced = true;
       return;
     }
+  }
+}
+
+function syncNativeExplicitGap(badgeEl: HTMLElement, badgeRect: DOMRect): void {
+  const nativeRow = badgeEl.closest<HTMLElement>('[role="row"], [data-testid="tracklist-row"]');
+  if (!nativeRow) return;
+  const nativeArtist = findRowArtistElement(nativeRow);
+  if (!nativeArtist) return;
+  const artistRect = nativeArtist.getBoundingClientRect();
+  const gapPx = Math.round(artistRect.left - badgeRect.right);
+  if (gapPx >= 2 && gapPx <= 12) {
+    document.documentElement.style.setProperty("--lfp-e-gap", `${gapPx}px`);
   }
 }
 
@@ -940,6 +959,9 @@ function clearRowExplicitBadges(scope: HTMLElement): void {
   scope
     .querySelectorAll<HTMLElement>(".lfp-ext-grid-subtitle")
     .forEach((el) => el.classList.remove("lfp-ext-grid-subtitle"));
+  scope
+    .querySelectorAll<HTMLElement>(".lfp-ext-grid-has-badge")
+    .forEach((el) => el.classList.remove("lfp-ext-grid-has-badge"));
 }
 
 /**
@@ -979,6 +1001,7 @@ function setRowExplicitBadge(
       slot.appendChild(createExplicitBadgeElement(false));
       grid.insertBefore(slot, artistChild);
     }
+    grid.classList.add("lfp-ext-grid-has-badge");
     artistChild.classList.add("lfp-ext-grid-subtitle");
     return;
   }
