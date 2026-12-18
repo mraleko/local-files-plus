@@ -1146,12 +1146,32 @@ function restoreNativePlaylistMetadata(headerRoot: HTMLElement): void {
   headerRoot
     .querySelectorAll<HTMLElement>(".lfp-ext-meta-host")
     .forEach((el) => el.classList.remove("lfp-ext-meta-host"));
+
+  const restoredRows: HTMLElement[] = [];
   headerRoot
     .querySelectorAll<HTMLElement>('[data-lfp-native-meta-row="true"], .lfp-ext-hidden-meta')
     .forEach((el) => {
+      if (el.classList.contains("lfp-ext-hidden-meta")) {
+        restoredRows.push(el);
+      }
       el.classList.remove("lfp-ext-hidden-meta");
       delete el.dataset.lfpNativeMetaRow;
     });
+
+  // Force a 1-frame layout teardown + rebuild so Chromium's compositor & Spotify's
+  // ResizeObservers recompute fresh widths for the restored metadata row immediately
+  if (restoredRows.length > 0) {
+    for (const row of restoredRows) {
+      const prevDisplay = row.style.display;
+      row.style.display = "none";
+      void row.offsetHeight;
+      requestAnimationFrame(() => {
+        row.style.display = prevDisplay;
+        void row.offsetHeight;
+        window.dispatchEvent(new Event("resize"));
+      });
+    }
+  }
 }
 
 function isCompactTracklistMode(): boolean {
