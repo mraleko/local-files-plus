@@ -1493,7 +1493,12 @@ function parseConcertItem(raw: any, index: number): ArtistNpvConcert | null {
   const c = raw?.data ?? raw;
   if (!c || typeof c !== "object") return null;
 
-  const iso = typeof c.date?.isoString === "string" ? c.date.isoString : "";
+  const iso =
+    (typeof c.startDateIsoString === "string" && c.startDateIsoString) ||
+    (typeof c.date?.isoString === "string" && c.date.isoString) ||
+    (typeof c.startDate?.isoString === "string" && c.startDate.isoString) ||
+    (typeof c.dateIsoString === "string" && c.dateIsoString) ||
+    "";
   const dt = iso ? new Date(iso) : null;
   const validDate = dt && !Number.isNaN(dt.getTime()) ? dt : null;
 
@@ -1520,11 +1525,23 @@ function parseConcertItem(raw: any, index: number): ArtistNpvConcert | null {
     day = String(c.date.day);
   }
 
-  const city = String(c.venue?.location?.name ?? c.location?.name ?? "").trim();
-  const venue = String(c.venue?.name ?? "").trim();
+  // Handle both concertsV2 (`location.city` + `location.name`) and v1 (`venue.location.name` + `venue.name`)
+  const city = String(
+    c.location?.city ??
+      c.venue?.location?.name ??
+      c.venue?.city ??
+      c.location?.name ??
+      ""
+  ).trim();
+  const venue = String(
+    c.venue?.name ??
+      (c.location?.city ? c.location?.name : "") ??
+      ""
+  ).trim();
+
   if (!month || !day || (!city && !venue)) return null;
 
-  const subtitle = [timeLabel, venue].filter(Boolean).join(" • ");
+  const subtitle = [timeLabel, venue && venue !== city ? venue : ""].filter(Boolean).join(" • ");
   return {
     id: String(c.id ?? c.uri ?? `concert-${index}`),
     uri: typeof c.uri === "string" ? c.uri : null,
@@ -1533,6 +1550,44 @@ function parseConcertItem(raw: any, index: number): ArtistNpvConcert | null {
     city: city || venue,
     subtitle,
   };
+}
+
+function collectGraphQLConcerts(
+  node: any,
+  out: ArtistNpvConcert[],
+  seen: Set<string>,
+  depth = 0
+): void {
+  if (!node || typeof node !== "object" || depth > 14 || out.length >= 4) return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectGraphQLConcerts(item, out, seen, depth + 1);
+    return;
+  }
+
+  const uri = typeof node.uri === "string" ? node.uri : "";
+  const looksLikeConcert =
+    uri.startsWith("spotify:concert:") ||
+    typeof node.startDateIsoString === "string" ||
+    (typeof node.date?.isoString === "string" && Boolean(node.venue || node.location));
+
+  if (looksLikeConcert) {
+    const parsed = parseConcertItem(node, out.length);
+    if (parsed) {
+      const dedupeKey = parsed.uri || `${parsed.month}-${parsed.day}-${parsed.city}`;
+      if (!seen.has(dedupeKey)) {
+        seen.add(dedupeKey);
+        out.push(parsed);
+      }
+    }
+    return;
+  }
+
+  for (const key of Object.keys(node)) {
+    const val = node[key];
+    if (val && typeof val === "object") {
+      collectGraphQLConcerts(val, out, seen, depth + 1);
+    }
+  }
 }
 
 function parseMerchItem(raw: any): ArtistNpvMerch | null {
@@ -1600,12 +1655,52 @@ export async function fetchArtistNpvProfile(
           pickImageUrl(union.visuals?.avatarImage) ??
           pickArtistAvatarFromNode(union);
 
-        const rawConcerts: any[] =
-          union.goods?.events?.concerts?.items ?? union.goods?.concerts?.items ?? [];
-        const concerts = rawConcerts
-          .map((c, idx) => parseConcertItem(c, idx))
-          .filter((c): c is ArtistNpvConcert => c !== null)
-          .slice(0, 2);
+        const concerts: ArtistNpvConcert[] = [];
+        const seenConcerts = new Set<string>();
+        const directConcertLists = [
+          union.goods?.concertsV2?.items,
+          union.goods?.events?.concertsV2?.items,
+          union.goods?.events?.concerts?.items,
+          union.goods?.concerts?.items,
+          union.concertsV2?.items,
+        ];
+        for (const list of directConcertLists) {
+          if (!Array.isArray(list)) continue;
+          for (const item of list) {
+            const parsed = parseConcertItem(item, concerts.length);
+            if (!parsed) continue;
+            const k = parsed.uri || `${parsed.month}-${parsed.day}-${parsed.city}`;
+            if (!seenConcerts.has(k)) {
+              seenConcerts.add(k);
+              concerts.push(parsed);
+            }
+          }
+        }
+        if (concerts.length === 0) {
+          collectGraphQLConcerts(union.goods ?? union, concerts, seenConcerts);
+        }
+
+        // If overview didn't include concerts, try any dedicated artist concerts GraphQL query
+        if (concerts.length === 0) {
+          for (const cKey of Object.keys(defs)) {
+            if (!/artist.*(concert|event|tour)/i.test(cKey) || cKey === key) continue;
+            try {
+              const cRes = await runGraphQLQuery(defs[cKey], {
+                uri: artistUri,
+                artistUri,
+                locale: "",
+                offset: 0,
+                limit: 5,
+              });
+              if (cRes?.data) {
+                collectGraphQLConcerts(cRes.data, concerts, seenConcerts);
+                if (concerts.length > 0) break;
+              }
+            } catch {
+              // Try next concert query
+            }
+          }
+        }
 
         const rawMerch: any[] = union.goods?.merch?.items ?? [];
         const merch = rawMerch
@@ -1624,7 +1719,7 @@ export async function fetchArtistNpvProfile(
           bio,
           imageUrl,
           isFollowing,
-          concerts,
+          concerts: concerts.slice(0, 2),
           merch,
         };
       } catch {
