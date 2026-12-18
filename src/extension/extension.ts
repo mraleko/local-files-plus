@@ -241,16 +241,17 @@ const EXT_CSS = `
   border-color: rgba(255, 255, 255, 0.25);
 }
 
-/* Keep native playlist metadata row in normal flow at 100% natural width & height so Spotify's
-   layout observers measure it identically to an unmarked playlist and never overlap text on unmark */
+/* Hide native playlist metadata row visually via clip-path so display, visibility,
+   opacity, dimensions, ResizeObserver, IntersectionObserver, and checkVisibility()
+   remain 100% identical to an unmarked playlist */
 .lfp-ext-meta-host {
   position: relative !important;
 }
 
 .lfp-ext-hidden-meta {
-  visibility: hidden !important;
-  opacity: 0 !important;
+  clip-path: inset(100%) !important;
   pointer-events: none !important;
+  user-select: none !important;
 }
 
 /* Native-matching Album header metadata row overlaid cleanly in metaRow's exact bounding box */
@@ -1146,32 +1147,12 @@ function restoreNativePlaylistMetadata(headerRoot: HTMLElement): void {
   headerRoot
     .querySelectorAll<HTMLElement>(".lfp-ext-meta-host")
     .forEach((el) => el.classList.remove("lfp-ext-meta-host"));
-
-  const restoredRows: HTMLElement[] = [];
   headerRoot
     .querySelectorAll<HTMLElement>('[data-lfp-native-meta-row="true"], .lfp-ext-hidden-meta')
     .forEach((el) => {
-      if (el.classList.contains("lfp-ext-hidden-meta")) {
-        restoredRows.push(el);
-      }
       el.classList.remove("lfp-ext-hidden-meta");
       delete el.dataset.lfpNativeMetaRow;
     });
-
-  // Force a 1-frame layout teardown + rebuild so Chromium's compositor & Spotify's
-  // ResizeObservers recompute fresh widths for the restored metadata row immediately
-  if (restoredRows.length > 0) {
-    for (const row of restoredRows) {
-      const prevDisplay = row.style.display;
-      row.style.display = "none";
-      void row.offsetHeight;
-      requestAnimationFrame(() => {
-        row.style.display = prevDisplay;
-        void row.offsetHeight;
-        window.dispatchEvent(new Event("resize"));
-      });
-    }
-  }
 }
 
 function isCompactTracklistMode(): boolean {
