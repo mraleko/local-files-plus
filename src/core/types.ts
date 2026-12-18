@@ -1,0 +1,111 @@
+export type LibrarySortOption = "recent" | "title" | "artist" | "year";
+export type LibraryFilterOption = "all" | "custom" | "spotify" | "explicit";
+
+export interface CustomAlbumConfig {
+  /** Canonical playlist URI: spotify:playlist:<id> */
+  playlistUri: string;
+  /** Whether this playlist is promoted to an Album in Local Files + */
+  isAlbum: boolean;
+  /** Whether every track in this playlist/album displays the Explicit (E) tag */
+  isExplicit: boolean;
+  /** Optional album artist override for display & exact-match artist linking */
+  customArtist?: string;
+  /** Optional release year override (e.g. "2022") */
+  releaseYear?: string;
+  /** Epoch ms when marked */
+  createdAt: number;
+}
+
+export interface LocalFilesPlusSettings {
+  /** Automatically turn exact-matching local file artist/album text into streaming links */
+  enableLocalLinks: boolean;
+  /** Apply album header/numbering/explicit badges on native Spotify playlist pages */
+  enableNativePlaylistEnhancements: boolean;
+  /** Default sort order in the Apple Music-style Albums grid */
+  defaultSort: LibrarySortOption;
+  /** Hide small cover thumbnails in custom album tracklists (like native Spotify albums) */
+  compactAlbumTracklist: boolean;
+}
+
+export interface LocalFilesPlusState {
+  version: 1;
+  albums: Record<string, CustomAlbumConfig>;
+  /** Optional per-track explicit overrides keyed by track URI */
+  explicitTracks: Record<string, boolean>;
+  settings: LocalFilesPlusSettings;
+}
+
+export interface LinkCacheEntry {
+  /** Resolved Spotify URI (spotify:artist:... or spotify:album:...) or null if confirmed no exact match */
+  uri: string | null;
+  /** Canonical name from Spotify when matched */
+  name: string;
+  /** Epoch ms when this lookup was performed */
+  checkedAt: number;
+}
+
+export interface ResolvedLink {
+  uri: string;
+  name: string;
+}
+
+export interface ArtistSegment {
+  /** Original display text for this artist segment */
+  text: string;
+  /** Resolved exact-match Spotify artist URI, or null if no exact match */
+  uri: string | null;
+  /** Separator following this segment (e.g. ", ") */
+  separator: string;
+}
+
+export interface UnifiedAlbumCard {
+  id: string;
+  uri: string;
+  name: string;
+  artistName: string;
+  artistUri?: string | null;
+  imageUrl: string | null;
+  releaseYear: string;
+  addedAt: number;
+  trackCount: number;
+  isCustomAlbum: boolean;
+  isExplicit: boolean;
+}
+
+export interface UnifiedTrackArtist {
+  name: string;
+  uri: string | null;
+}
+
+export interface UnifiedTrack {
+  /** Unique row ID within a playlist (required for PlaylistAPI.move reordering) */
+  uid: string;
+  /** Track URI (spotify:track:... or spotify:local:...) */
+  uri: string;
+  name: string;
+  artists: UnifiedTrackArtist[];
+  albumName: string;
+  albumUri: string | null;
+  durationMs: number;
+  isLocal: boolean;
+  nativeExplicit: boolean;
+  imageUrl: string | null;
+}
+
+export interface UnifiedPlaylistDetails {
+  uri: string;
+  id: string;
+  name: string;
+  description: string;
+  ownerName: string;
+  imageUrl: string | null;
+  tracks: UnifiedTrack[];
+  canReorder: boolean;
+}
+
+export interface ParsedLocalUri {
+  artist: string;
+  album: string;
+  track: string;
+  durationSec: number;
+}

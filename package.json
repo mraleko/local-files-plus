@@ -1,0 +1,18 @@
+{
+  "name": "local-files-plus",
+  "version": "1.0.0",
+  "description": "Local Files + — A Spicetify Custom App & Extension that upgrades Spotify local files with custom albums, explicit tags, auto-numbered reordering, exact-match artist/album links, and an Apple Music-style full-page album grid.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "install:spicetify": "node scripts/install.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}
