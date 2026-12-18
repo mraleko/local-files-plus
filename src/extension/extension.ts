@@ -38,6 +38,8 @@ const customAlbumTrackUris = new Map<string, Set<string>>();
 const inFlightCoverSync = new Set<string>();
 let observedNowPlayingWidget: HTMLElement | null = null;
 let nowPlayingAttrObserver: MutationObserver | null = null;
+let observedRightSidebar: HTMLElement | null = null;
+let rightSidebarAttrObserver: MutationObserver | null = null;
 // Preserves original sidebar text nodes so unmarking an album restores "Playlist • Owner" cleanly
 const sidebarOriginalText = new WeakMap<Text, string>();
 // Preserves original "Custom order" sort button text so unmarking an album restores it cleanly
@@ -3043,10 +3045,348 @@ function ensureNowPlayingCoverObserver(widget: HTMLElement): void {
   });
 }
 
+function ensureRightSidebarCoverObserver(sidebar: HTMLElement): void {
+  if (observedRightSidebar === sidebar) return;
+  if (rightSidebarAttrObserver) {
+    rightSidebarAttrObserver.disconnect();
+  }
+  observedRightSidebar = sidebar;
+  rightSidebarAttrObserver = new MutationObserver(() => {
+    triggerEnhance();
+  });
+  rightSidebarAttrObserver.observe(sidebar, {
+    attributes: true,
+    attributeFilter: ["src", "srcset"],
+    childList: true,
+    subtree: true,
+  });
+}
+
+function findQueueRowArtistElement(row: HTMLElement): HTMLElement | null {
+  const fromGrid = findRowArtistElement(row);
+  if (fromGrid) return fromGrid;
+
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  const lineHosts: HTMLElement[] = [];
+  let textNode: Text | null;
+
+  while ((textNode = walker.nextNode() as Text | null)) {
+    const val = (textNode.nodeValue ?? "").trim();
+    if (!val || val === "E" || val === "Explicit" || val === ",") continue;
+
+    const parent = textNode.parentElement;
+    if (!parent) continue;
+    if (parent.closest('[data-lfp-explicit-badge="true"], [aria-label="Explicit"]')) continue;
+    if (parent.closest('[data-lfp-multi-for="true"]')) continue;
+
+    if (!lineHosts.some((h) => h === parent || h.contains(parent) || parent.contains(h))) {
+      lineHosts.push(parent);
+    }
+    if (lineHosts.length >= 2) break;
+  }
+
+  if (lineHosts.length < 2) return null;
+
+  const titleEl = lineHosts[0];
+  let artistEl = lineHosts[1];
+  if (
+    artistEl.tagName === "A" &&
+    artistEl.parentElement &&
+    artistEl.parentElement !== row &&
+    !artistEl.parentElement.contains(titleEl)
+  ) {
+    artistEl = artistEl.parentElement;
+  }
+  return artistEl;
+}
+
+function findQueueItemRowsInSection(
+  headingEl: HTMLElement,
+  otherHeadings: HTMLElement[],
+  boundary: HTMLElement
+): Array<{ row: HTMLElement; img: HTMLImageElement }> {
+  // Climb from headingEl to the container holding this queue section without absorbing sibling sections
+  let section: HTMLElement = headingEl;
+  while (section.parentElement && section.parentElement !== boundary) {
+    const parent = section.parentElement;
+    if (otherHeadings.some((h) => h !== headingEl && parent.contains(h))) break;
+    section = parent;
+  }
+
+  const results: Array<{ row: HTMLElement; img: HTMLImageElement }> = [];
+  const seenRows = new Set<HTMLElement>();
+
+  const imgs = Array.from(section.querySelectorAll<HTMLImageElement>("img")).filter(
+    (img) => !img.classList.contains("lfp-ext-cover-overlay")
+  );
+
+  for (const img of imgs) {
+    const rect = img.getBoundingClientRect();
+    if (rect.width < 28 || rect.width > 80 || rect.height < 28 || rect.height > 80) continue;
+
+    let row: HTMLElement = img;
+    while (
+      row.parentElement &&
+      row.parentElement !== section &&
+      !row.parentElement.contains(headingEl)
+    ) {
+      const parent = row.parentElement;
+      const imgsInParent = Array.from(parent.querySelectorAll<HTMLImageElement>("img")).filter(
+        (i) => !i.classList.contains("lfp-ext-cover-overlay")
+      );
+      if (imgsInParent.length > 1) break;
+      row = parent;
+    }
+
+    if (!seenRows.has(row)) {
+      seenRows.add(row);
+      results.push({ row, img });
+    }
+  }
+
+  return results;
+}
+
+function resolvePlaylistUriByName(name: string, preferredUri: string | null): string | null {
+  const norm = normalizeExact(name);
+  if (!norm) return null;
+
+  if (preferredUri) {
+    const prefCfg = store.getAlbumConfig(preferredUri);
+    if (prefCfg && (!prefCfg.cachedName || normalizeExact(prefCfg.cachedName) === norm)) {
+      return preferredUri;
+    }
+  }
+
+  for (const cfg of Object.values(store.getState().albums)) {
+    if (cfg.cachedName && normalizeExact(cfg.cachedName) === norm) {
+      return cfg.playlistUri;
+    }
+  }
+
+  return null;
+}
+
+function getCoverUrlForCustomAlbum(playlistUri: string | null): string | null {
+  if (!playlistUri || !store.isCustomAlbum(playlistUri)) return null;
+  const cached =
+    customAlbumCoverCache.get(playlistUri) ??
+    store.getAlbumConfig(playlistUri)?.cachedImageUrl ??
+    "";
+  if (!cached) return null;
+  return getMosaicFallbackUrl(cached) ?? cached;
+}
+
+function enhanceRightSidebar(activeCoverUrl: string | null): void {
+  const rightSidebar = document.querySelector<HTMLElement>(
+    '#Desktop_PanelContainer_Id, .Root__right-sidebar, [data-testid="NPV_Panel_OpenDiv"], aside[aria-label*="Now playing" i], aside[aria-label*="Queue" i]'
+  );
+  if (!rightSidebar) return;
+
+  ensureRightSidebarCoverObserver(rightSidebar);
+
+  // If the user is on the "Recently played" tab in the right sidebar, restore all overrides cleanly
+  const activeTab = rightSidebar.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+  if (activeTab && /^recently played$/i.test((activeTab.textContent ?? "").trim())) {
+    rightSidebar
+      .querySelectorAll<HTMLImageElement>("img[data-lfp-applied-cover]")
+      .forEach((img) => applyCoverToImageElement(img, null));
+    clearRowExplicitBadges(rightSidebar);
+    return;
+  }
+
+  const playerData = Spicetify.Player?.data;
+  const activeItem = playerData?.item;
+  const contextPlaylistUri = normalizePlaylistUri(playerData?.context?.uri ?? "");
+
+  // Scan headings inside the right sidebar to distinguish Queue vs Now Playing View
+  let nowPlayingHeading: HTMLElement | null = null;
+  let nextFromHeading: HTMLElement | null = null;
+  let nextFromName = "";
+  let npvStopHeading: HTMLElement | null = null;
+  const queueSectionHeadings: HTMLElement[] = [];
+
+  const headingCandidates = rightSidebar.querySelectorAll<HTMLElement>(
+    'h1, h2, h3, h4, [data-encore-id="text"], span, div'
+  );
+  for (const el of headingCandidates) {
+    if (el.children.length > 1) continue;
+    const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (!text || text.length > 80) continue;
+
+    if (!nowPlayingHeading && /^now playing$/i.test(text)) {
+      nowPlayingHeading = el;
+      queueSectionHeadings.push(el);
+    } else if (!nextFromHeading && /^next from:\s*(.+)$/i.test(text)) {
+      const m = text.match(/^next from:\s*(.+)$/i);
+      nextFromHeading = el;
+      nextFromName = m?.[1]?.trim() ?? "";
+      queueSectionHeadings.push(el);
+    } else if (/^(next in queue|next up|autoplay|recommended)$/i.test(text)) {
+      queueSectionHeadings.push(el);
+    } else if (
+      !npvStopHeading &&
+      /^(related music videos|about the artist|credits|next in queue|on tour|merch|explore)/i.test(
+        text
+      )
+    ) {
+      npvStopHeading = el;
+    }
+  }
+
+  const overriddenImgs = new Set<HTMLImageElement>();
+
+  // --- Mode A: Queue panel ("Now playing" + "Next from: <Album>") ---
+  if (nowPlayingHeading || nextFromHeading) {
+    const provider = String(activeItem?.provider ?? "").toLowerCase();
+    const itemMeta = activeItem?.metadata ?? {};
+    const activeFromContext = Boolean(
+      contextPlaylistUri &&
+        itemMeta.is_autoplay !== "true" &&
+        itemMeta.autoplay !== "true" &&
+        itemMeta["autoplay.is_autoplay"] !== "true" &&
+        itemMeta.is_queued !== "true" &&
+        (!provider || provider === "context" || provider === "playlist")
+    );
+    const activeTrackExplicit = Boolean(
+      activeItem?.uri &&
+        store.isTrackExplicit(
+          activeItem.uri,
+          activeFromContext ? contextPlaylistUri : null,
+          false
+        )
+    );
+
+    if (nowPlayingHeading) {
+      const npRows = findQueueItemRowsInSection(
+        nowPlayingHeading,
+        queueSectionHeadings,
+        rightSidebar
+      );
+      for (const { row, img } of npRows) {
+        if (activeCoverUrl) {
+          applyCoverToImageElement(img, activeCoverUrl);
+          overriddenImgs.add(img);
+        }
+        const artistEl = findQueueRowArtistElement(row);
+        if (artistEl) {
+          const rowUri = getRowItemUri(row) ?? activeItem?.uri ?? null;
+          const shouldExplicit = rowUri
+            ? store.isTrackExplicit(
+                rowUri,
+                activeFromContext ? contextPlaylistUri : null,
+                false
+              )
+            : activeTrackExplicit;
+          setRowExplicitBadge(row, artistEl, shouldExplicit && !hasNativeExplicitBadge(row));
+        }
+      }
+    }
+
+    if (nextFromHeading && nextFromName) {
+      const nextFromUri = resolvePlaylistUriByName(nextFromName, contextPlaylistUri);
+      const nextFromCoverUrl = getCoverUrlForCustomAlbum(nextFromUri);
+      const nextFromExplicit = Boolean(nextFromUri && store.isPlaylistExplicit(nextFromUri));
+      const knownTracks = nextFromUri ? customAlbumTrackUris.get(nextFromUri) : undefined;
+
+      const nfRows = findQueueItemRowsInSection(
+        nextFromHeading,
+        queueSectionHeadings,
+        rightSidebar
+      );
+      for (const { row, img } of nfRows) {
+        const rowUri = getRowItemUri(row);
+        const isOutsideAlbum = Boolean(knownTracks && rowUri && !knownTracks.has(rowUri));
+
+        if (nextFromCoverUrl && !isOutsideAlbum) {
+          applyCoverToImageElement(img, nextFromCoverUrl);
+          overriddenImgs.add(img);
+        }
+
+        const artistEl = findQueueRowArtistElement(row);
+        if (artistEl) {
+          const shouldExplicit =
+            !isOutsideAlbum &&
+            (rowUri
+              ? store.isTrackExplicit(rowUri, nextFromUri, false)
+              : nextFromExplicit);
+          setRowExplicitBadge(row, artistEl, shouldExplicit && !hasNativeExplicitBadge(row));
+        }
+      }
+    }
+
+    // Restore any other images in the Queue panel (e.g. manually queued or autoplay songs)
+    rightSidebar
+      .querySelectorAll<HTMLImageElement>("img[data-lfp-applied-cover]")
+      .forEach((img) => {
+        if (!overriddenImgs.has(img)) {
+          applyCoverToImageElement(img, null);
+        }
+      });
+    return;
+  }
+
+  // --- Mode B: Now Playing View panel (large square cover above active song title) ---
+  const legacyNpvImgs = Array.from(
+    rightSidebar.querySelectorAll<HTMLImageElement>(
+      '.main-nowPlayingView-nowPlayingWidget img, .main-nowPlayingView-coverArtContainer img, .main-nowPlayingView-coverArt img, [data-testid="NPV_Panel_OpenDiv"] [data-testid="cover-art-image"]'
+    )
+  ).filter(
+    (img) =>
+      !img.closest(
+        '[data-testid="artist-card"], .main-nowPlayingView-aboutArtist, .main-nowPlayingView-queue, [aria-label="Next in queue"]'
+      )
+  );
+
+  let primaryNpvImg: HTMLImageElement | null = legacyNpvImgs[0] ?? null;
+
+  // Spotify 1.3.x fallback: locate the first large square artwork image above "Related music videos" / "About the artist"
+  if (!primaryNpvImg) {
+    const allImgs = Array.from(rightSidebar.querySelectorAll<HTMLImageElement>("img"));
+    for (const img of allImgs) {
+      if (
+        img.closest(
+          '[data-testid="artist-card"], .main-nowPlayingView-aboutArtist, .main-nowPlayingView-queue, [aria-label="Next in queue"]'
+        )
+      ) {
+        continue;
+      }
+      if (
+        npvStopHeading &&
+        (npvStopHeading.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_PRECEDING) === 0
+      ) {
+        continue;
+      }
+      const rect = img.getBoundingClientRect();
+      if (
+        rect.width >= 140 &&
+        rect.height >= 140 &&
+        Math.abs(rect.width - rect.height) <= 40
+      ) {
+        primaryNpvImg = img;
+        break;
+      }
+    }
+  }
+
+  if (primaryNpvImg && activeCoverUrl) {
+    applyCoverToImageElement(primaryNpvImg, activeCoverUrl);
+    overriddenImgs.add(primaryNpvImg);
+  }
+
+  rightSidebar
+    .querySelectorAll<HTMLImageElement>("img[data-lfp-applied-cover]")
+    .forEach((img) => {
+      if (!overriddenImgs.has(img)) {
+        applyCoverToImageElement(img, null);
+      }
+    });
+}
+
 /**
  * Displays the Custom Album's playlist cover art on the Now Playing bar, right-side
- * Now Playing View panel, and OS Media Session whenever playing tracks from a Custom Album
- * (including streaming Spotify songs that have a different official album cover).
+ * Now Playing View panel, Queue panel (with Explicit tags), and OS Media Session
+ * whenever playing tracks from a Custom Album.
  */
 function enhanceNowPlayingCover(): void {
   const coverUrl = getActiveCustomAlbumCoverUrl();
@@ -3106,26 +3446,7 @@ function enhanceNowPlayingCover(): void {
     }
   }
 
-  // Also override the top album cover inside the right-side Now Playing View panel if open
-  const npvPanel = document.querySelector<HTMLElement>(
-    '[data-testid="NPV_Panel_OpenDiv"], aside[aria-label="Now playing view"], .Root__right-sidebar'
-  );
-  if (npvPanel) {
-    const npvCoverCandidates = Array.from(
-      npvPanel.querySelectorAll<HTMLImageElement>(
-        '.main-nowPlayingView-nowPlayingWidget img, .main-nowPlayingView-coverArtContainer img, .main-nowPlayingView-coverArt img, [data-testid="NPV_Panel_OpenDiv"] [data-testid="cover-art-image"]'
-      )
-    ).filter(
-      (img) =>
-        !img.closest(
-          '[data-testid="artist-card"], .main-nowPlayingView-aboutArtist, .main-nowPlayingView-queue, [aria-label="Next in queue"]'
-        )
-    );
-    for (const img of npvCoverCandidates) {
-      applyCoverToImageElement(img, coverUrl);
-    }
-  }
-
+  enhanceRightSidebar(coverUrl);
   updateMediaSessionCover(coverUrl);
 }
 
