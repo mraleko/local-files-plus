@@ -40,6 +40,9 @@ let observedNowPlayingWidget: HTMLElement | null = null;
 let nowPlayingAttrObserver: MutationObserver | null = null;
 let observedRightSidebar: HTMLElement | null = null;
 let rightSidebarAttrObserver: MutationObserver | null = null;
+let bodyMutationObserver: MutationObserver | null = null;
+let isApplyingEnhancements = false;
+let triggerNowPlayingUpdate: () => void = () => {};
 // Preserves original sidebar text nodes so unmarking an album restores "Playlist • Owner" cleanly
 const sidebarOriginalText = new WeakMap<Text, string>();
 // Preserves original "Custom order" sort button text so unmarking an album restores it cleanly
@@ -3028,6 +3031,12 @@ function updateMediaSessionCover(coverUrl: string | null): void {
   }
 }
 
+function drainMutationObservers(): void {
+  bodyMutationObserver?.takeRecords();
+  nowPlayingAttrObserver?.takeRecords();
+  rightSidebarAttrObserver?.takeRecords();
+}
+
 function ensureNowPlayingCoverObserver(widget: HTMLElement): void {
   if (observedNowPlayingWidget === widget) return;
   if (nowPlayingAttrObserver) {
@@ -3035,7 +3044,8 @@ function ensureNowPlayingCoverObserver(widget: HTMLElement): void {
   }
   observedNowPlayingWidget = widget;
   nowPlayingAttrObserver = new MutationObserver(() => {
-    enhanceNowPlayingCover();
+    if (isApplyingEnhancements) return;
+    triggerNowPlayingUpdate();
   });
   nowPlayingAttrObserver.observe(widget, {
     attributes: true,
@@ -3052,7 +3062,8 @@ function ensureRightSidebarCoverObserver(sidebar: HTMLElement): void {
   }
   observedRightSidebar = sidebar;
   rightSidebarAttrObserver = new MutationObserver(() => {
-    triggerEnhance();
+    if (isApplyingEnhancements) return;
+    triggerNowPlayingUpdate();
   });
   rightSidebarAttrObserver.observe(sidebar, {
     attributes: true,
@@ -3121,21 +3132,32 @@ function findQueueItemRowsInSection(
   );
 
   for (const img of imgs) {
-    const rect = img.getBoundingClientRect();
-    if (rect.width < 28 || rect.width > 80 || rect.height < 28 || rect.height > 80) continue;
+    const w = img.clientWidth || img.width;
+    const h = img.clientHeight || img.height;
+    if (w < 28 || w > 80 || h < 28 || h > 80) continue;
 
-    let row: HTMLElement = img;
-    while (
-      row.parentElement &&
-      row.parentElement !== section &&
-      !row.parentElement.contains(headingEl)
-    ) {
-      const parent = row.parentElement;
-      const imgsInParent = Array.from(parent.querySelectorAll<HTMLImageElement>("img")).filter(
-        (i) => !i.classList.contains("lfp-ext-cover-overlay")
-      );
-      if (imgsInParent.length > 1) break;
-      row = parent;
+    // Prefer semantic row container first so "Now playing" never climbs to the whole section
+    const semanticRow = img.closest<HTMLElement>(
+      '[data-testid="tracklist-row"], [role="listitem"], [role="row"], li'
+    );
+    let row: HTMLElement =
+      semanticRow && section.contains(semanticRow) && !semanticRow.contains(headingEl)
+        ? semanticRow
+        : img;
+
+    if (row === img) {
+      let depth = 0;
+      while (
+        depth < 5 &&
+        row.parentElement &&
+        row.parentElement !== section &&
+        !row.parentElement.contains(headingEl)
+      ) {
+        const parent = row.parentElement;
+        if (parent.querySelectorAll("img:not(.lfp-ext-cover-overlay)").length > 1) break;
+        row = parent;
+        depth++;
+      }
     }
 
     if (!seenRows.has(row)) {
@@ -3207,7 +3229,7 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
   const queueSectionHeadings: HTMLElement[] = [];
 
   const headingCandidates = rightSidebar.querySelectorAll<HTMLElement>(
-    'h1, h2, h3, h4, [data-encore-id="text"], span, div'
+    'h1, h2, h3, h4, [data-encore-id="text"]'
   );
   for (const el of headingCandidates) {
     if (el.children.length > 1) continue;
@@ -3235,6 +3257,16 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
   }
 
   const overriddenImgs = new Set<HTMLImageElement>();
+
+  const syncQueueRowExplicit = (row: HTMLElement, show: boolean): void => {
+    const wantBadge = show && !hasNativeExplicitBadge(row);
+    const hasOurBadge = Boolean(row.querySelector('[data-lfp-explicit-badge="true"]'));
+    if (wantBadge === hasOurBadge) return;
+    const artistEl = findQueueRowArtistElement(row);
+    if (artistEl) {
+      setRowExplicitBadge(row, artistEl, wantBadge);
+    }
+  };
 
   // --- Mode A: Queue panel ("Now playing" + "Next from: <Album>") ---
   if (nowPlayingHeading || nextFromHeading) {
@@ -3268,18 +3300,15 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
           applyCoverToImageElement(img, activeCoverUrl);
           overriddenImgs.add(img);
         }
-        const artistEl = findQueueRowArtistElement(row);
-        if (artistEl) {
-          const rowUri = getRowItemUri(row) ?? activeItem?.uri ?? null;
-          const shouldExplicit = rowUri
-            ? store.isTrackExplicit(
-                rowUri,
-                activeFromContext ? contextPlaylistUri : null,
-                false
-              )
-            : activeTrackExplicit;
-          setRowExplicitBadge(row, artistEl, shouldExplicit && !hasNativeExplicitBadge(row));
-        }
+        const rowUri = getRowItemUri(row) ?? activeItem?.uri ?? null;
+        const shouldExplicit = rowUri
+          ? store.isTrackExplicit(
+              rowUri,
+              activeFromContext ? contextPlaylistUri : null,
+              false
+            )
+          : activeTrackExplicit;
+        syncQueueRowExplicit(row, shouldExplicit);
       }
     }
 
@@ -3303,15 +3332,12 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
           overriddenImgs.add(img);
         }
 
-        const artistEl = findQueueRowArtistElement(row);
-        if (artistEl) {
-          const shouldExplicit =
-            !isOutsideAlbum &&
-            (rowUri
-              ? store.isTrackExplicit(rowUri, nextFromUri, false)
-              : nextFromExplicit);
-          setRowExplicitBadge(row, artistEl, shouldExplicit && !hasNativeExplicitBadge(row));
-        }
+        const shouldExplicit =
+          !isOutsideAlbum &&
+          (rowUri
+            ? store.isTrackExplicit(rowUri, nextFromUri, false)
+            : nextFromExplicit);
+        syncQueueRowExplicit(row, shouldExplicit);
       }
     }
 
@@ -3650,52 +3676,107 @@ function enhanceEditDetailsModal(): void {
   registerContextMenus();
   setupDelegatedLinkClicks();
 
-  let rafScheduled = false;
-  const scheduleEnhance = () => {
-    if (rafScheduled) return;
-    rafScheduled = true;
-    requestAnimationFrame(() => {
-      rafScheduled = false;
+  let enhanceTimer: number | null = null;
+  let lastEnhanceAt = 0;
+
+  const runEnhancePass = () => {
+    if (isApplyingEnhancements) return;
+    isApplyingEnhancements = true;
+    lastEnhanceAt = Date.now();
+    try {
       updateBackToAlbumsButton();
       enhanceLibrarySidebar();
       enhanceVisibleTrackRows();
       enhanceSortViewMenu();
       enhanceNowPlayingBar();
       enhanceEditDetailsModal();
-    });
+    } finally {
+      // Discard all MutationRecords caused by our own DOM edits so we never loop
+      drainMutationObservers();
+      isApplyingEnhancements = false;
+    }
   };
-  triggerEnhance = scheduleEnhance;
+
+  const scheduleEnhance = (immediate = false) => {
+    if (isApplyingEnhancements) return;
+    if (immediate) {
+      if (enhanceTimer !== null) {
+        window.clearTimeout(enhanceTimer);
+        enhanceTimer = null;
+      }
+      requestAnimationFrame(runEnhancePass);
+      return;
+    }
+    if (enhanceTimer !== null) return;
+    const elapsed = Date.now() - lastEnhanceAt;
+    const delay = elapsed >= 120 ? 16 : 120 - elapsed;
+    enhanceTimer = window.setTimeout(() => {
+      enhanceTimer = null;
+      requestAnimationFrame(runEnhancePass);
+    }, delay);
+  };
+  triggerEnhance = () => scheduleEnhance(false);
+
+  let npTimer: number | null = null;
+  const runNowPlayingPass = () => {
+    if (isApplyingEnhancements) return;
+    isApplyingEnhancements = true;
+    try {
+      enhanceNowPlayingBar();
+    } finally {
+      drainMutationObservers();
+      isApplyingEnhancements = false;
+    }
+  };
+  const scheduleNowPlayingUpdate = (immediate = false) => {
+    if (isApplyingEnhancements) return;
+    if (immediate) {
+      if (npTimer !== null) {
+        window.clearTimeout(npTimer);
+        npTimer = null;
+      }
+      requestAnimationFrame(runNowPlayingPass);
+      return;
+    }
+    if (npTimer !== null) return;
+    npTimer = window.setTimeout(() => {
+      npTimer = null;
+      requestAnimationFrame(runNowPlayingPass);
+    }, 60);
+  };
+  triggerNowPlayingUpdate = () => scheduleNowPlayingUpdate(false);
 
   Spicetify.Platform.History.listen(() => {
-    setTimeout(scheduleEnhance, 100);
-    setTimeout(scheduleEnhance, 400);
+    scheduleEnhance(true);
+    setTimeout(() => scheduleEnhance(true), 150);
+    setTimeout(() => scheduleEnhance(true), 450);
   });
 
   store.subscribe(() => {
-    scheduleEnhance();
+    scheduleEnhance(true);
   });
 
-  window.addEventListener("resize", scheduleEnhance);
+  window.addEventListener("resize", () => scheduleEnhance(false));
 
   Spicetify.Player.addEventListener("songchange", () => {
-    enhanceNowPlayingCover();
-    setTimeout(enhanceNowPlayingBar, 80);
-    setTimeout(enhanceNowPlayingBar, 250);
-    setTimeout(enhanceNowPlayingBar, 600);
+    scheduleNowPlayingUpdate(true);
+    setTimeout(() => scheduleNowPlayingUpdate(true), 120);
+    setTimeout(() => scheduleNowPlayingUpdate(true), 400);
   });
 
-  const observer = new MutationObserver(() => {
-    scheduleEnhance();
+  bodyMutationObserver = new MutationObserver(() => {
+    if (isApplyingEnhancements) return;
+    scheduleEnhance(false);
   });
 
-  observer.observe(document.body, { childList: true, subtree: true });
+  bodyMutationObserver.observe(document.body, { childList: true, subtree: true });
 
   // Hydrate cached names, derived artists, and explicit track URIs for all marked playlists
-  void hydrateAllCustomAlbums().then(() => scheduleEnhance());
+  void hydrateAllCustomAlbums().then(() => scheduleEnhance(true));
 
-  scheduleEnhance();
+  scheduleEnhance(true);
   // Re-run shortly after launch once Spotify finishes hydrating GraphQL definitions & rows
-  setTimeout(scheduleEnhance, 1200);
-  setTimeout(scheduleEnhance, 3500);
+  setTimeout(() => scheduleEnhance(true), 1200);
+  setTimeout(() => scheduleEnhance(true), 3500);
   console.log("[Local Files +] Extension active.");
 })();
