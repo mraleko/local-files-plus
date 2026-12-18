@@ -90,6 +90,7 @@ declare namespace Spicetify {
         uri?: string;
         uid?: string;
         name?: string;
+        isLocal?: boolean;
         artists?: Array<{ name?: string; uri?: string }>;
         album?: { name?: string; uri?: string };
         metadata?: Record<string, string>;
@@ -146,7 +147,12 @@ declare namespace Spicetify {
     AuthorizationAPI?: {
       getState?: () => { token?: { accessToken?: string } } | Promise<{ token?: { accessToken?: string } }>;
       _state?: { token?: { accessToken?: string } };
+      _tokenProvider?: () => Promise<{ accessToken?: string }>;
     };
+    GraphQLLoader?: <T = any>(
+      definition: any,
+      variables?: Record<string, any>
+    ) => Promise<T>;
     History: {
       location: { pathname: string; search: string; hash: string; state?: any };
       push: (path: string | { pathname: string; state?: any }) => void;

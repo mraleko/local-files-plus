@@ -11,7 +11,7 @@ import type { ArtistSegment, ResolvedLink } from "./types";
 const MAX_CONCURRENT_LOOKUPS = 3;
 let activeLookups = 0;
 const waitQueue: Array<() => void> = [];
-const inFlight = new Map<string, Promise<ResolvedLink | null>>();
+const inFlight = new Map<string, Promise<{ ok: boolean; match: ResolvedLink | null }>>();
 
 function acquireSlot(): Promise<void> {
   if (activeLookups < MAX_CONCURRENT_LOOKUPS) {
@@ -35,11 +35,11 @@ function releaseSlot(): void {
 async function runDeduplicated(
   cacheKey: string,
   fetcher: () => Promise<{ ok: boolean; match: ResolvedLink | null }>
-): Promise<ResolvedLink | null> {
+): Promise<{ ok: boolean; match: ResolvedLink | null }> {
   // 1. Check persistent localStorage cache
   const cached = store.getCachedLink(cacheKey);
   if (cached) {
-    return cached.uri ? { uri: cached.uri, name: cached.name } : null;
+    return { ok: true, match: cached.uri ? { uri: cached.uri, name: cached.name } : null };
   }
 
   // 2. Deduplicate concurrent identical requests
@@ -56,9 +56,9 @@ async function runDeduplicated(
       if (ok) {
         store.setCachedLink(cacheKey, match?.uri ?? null, match?.name ?? "");
       }
-      return match;
+      return { ok, match };
     } catch {
-      return null;
+      return { ok: false, match: null };
     } finally {
       releaseSlot();
       inFlight.delete(cacheKey);
@@ -71,11 +71,14 @@ async function runDeduplicated(
 
 /**
  * Resolves a single artist name to a Spotify Artist URI using strict
- * case-insensitive exact matching. Returns null if no exact match exists.
+ * case-insensitive exact matching. Returns { ok, match } so callers know whether
+ * a search backend answered cleanly.
  */
-export async function resolveArtistExact(artistName: string): Promise<ResolvedLink | null> {
+export async function resolveArtistExactWithStatus(
+  artistName: string
+): Promise<{ ok: boolean; match: ResolvedLink | null }> {
   const norm = normalizeExact(artistName);
-  if (!norm) return null;
+  if (!norm) return { ok: true, match: null };
 
   const cacheKey = `artist:${norm}`;
   return runDeduplicated(cacheKey, async () => {
@@ -85,50 +88,70 @@ export async function resolveArtistExact(artistName: string): Promise<ResolvedLi
   });
 }
 
+export async function resolveArtistExact(artistName: string): Promise<ResolvedLink | null> {
+  const res = await resolveArtistExactWithStatus(artistName);
+  return res.match;
+}
+
 /**
  * Resolves a raw artist string (which may be a single artist OR comma/semicolon-separated).
  * Always checks the full string first so names like "Tyler, The Creator" match intact!
  */
-export async function resolveArtistSegments(rawArtistText: string): Promise<ArtistSegment[]> {
+export async function resolveArtistSegmentsWithStatus(
+  rawArtistText: string
+): Promise<{ ok: boolean; segments: ArtistSegment[] }> {
   const trimmed = rawArtistText.trim();
-  if (!trimmed) return [];
+  if (!trimmed) return { ok: true, segments: [] };
 
   // Step 1: Check the full string as a single artist first
-  const fullMatch = await resolveArtistExact(trimmed);
-  if (fullMatch) {
-    return [{ text: trimmed, uri: fullMatch.uri, separator: "" }];
+  const fullRes = await resolveArtistExactWithStatus(trimmed);
+  if (fullRes.match) {
+    return {
+      ok: true,
+      segments: [{ text: trimmed, uri: fullRes.match.uri, separator: "" }],
+    };
   }
 
   // Step 2: If it contains ',' or ';', try exact-matching each segment individually
   const rawSegments = splitMultiArtistRaw(trimmed);
   if (rawSegments.length <= 1) {
-    return [{ text: trimmed, uri: null, separator: "" }];
+    return {
+      ok: fullRes.ok,
+      segments: [{ text: trimmed, uri: null, separator: "" }],
+    };
   }
 
+  let anyOk = fullRes.ok;
   const resolvedSegments = await Promise.all(
     rawSegments.map(async (seg): Promise<ArtistSegment> => {
-      const match = await resolveArtistExact(seg.text);
+      const res = await resolveArtistExactWithStatus(seg.text);
+      if (res.ok) anyOk = true;
       return {
         text: seg.text,
-        uri: match?.uri ?? null,
+        uri: res.match?.uri ?? null,
         separator: seg.separator,
       };
     })
   );
 
-  return resolvedSegments;
+  return { ok: anyOk, segments: resolvedSegments };
+}
+
+export async function resolveArtistSegments(rawArtistText: string): Promise<ArtistSegment[]> {
+  const res = await resolveArtistSegmentsWithStatus(rawArtistText);
+  return res.segments;
 }
 
 /**
  * Resolves an album name (optionally constrained to an exact artist match) to a
  * Spotify Album URI using strict case-insensitive exact matching.
  */
-export async function resolveAlbumExact(
+export async function resolveAlbumExactWithStatus(
   albumName: string,
   artistName?: string
-): Promise<ResolvedLink | null> {
+): Promise<{ ok: boolean; match: ResolvedLink | null }> {
   const normAlbum = normalizeExact(albumName);
-  if (!normAlbum) return null;
+  if (!normAlbum) return { ok: true, match: null };
 
   const normArtist = artistName ? normalizeExact(artistName) : "";
   const cacheKey = `album:${normAlbum}::${normArtist}`;
@@ -138,4 +161,12 @@ export async function resolveAlbumExact(
     const match = findExactAlbumMatch(albumName, candidates, artistName);
     return { ok, match: match ? { uri: match.uri, name: match.name } : null };
   });
+}
+
+export async function resolveAlbumExact(
+  albumName: string,
+  artistName?: string
+): Promise<ResolvedLink | null> {
+  const res = await resolveAlbumExactWithStatus(albumName, artistName);
+  return res.match;
 }

@@ -1,5 +1,10 @@
 import { normalizeExact, normalizePlaylistUri, parseLocalUri } from "../core/matching";
-import { resolveAlbumExact, resolveArtistSegments } from "../core/resolver";
+import {
+  resolveAlbumExact,
+  resolveAlbumExactWithStatus,
+  resolveArtistSegments,
+  resolveArtistSegmentsWithStatus,
+} from "../core/resolver";
 import {
   derivePrimaryArtistFromTracks,
   fetchPlaylistDetails,
@@ -17,6 +22,9 @@ const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
 const explicitPlaylistTrackUris = new Set<string>();
 // Preserves original sidebar text nodes so unmarking an album restores "Playlist • Owner" cleanly
 const sidebarOriginalText = new WeakMap<Text, string>();
+// Tracks elements currently awaiting an async exact-match lookup so failed startup lookups can retry
+const inFlightArtistEls = new WeakSet<HTMLElement>();
+const inFlightAlbumEls = new WeakSet<HTMLElement>();
 
 const EXT_CSS = `
 .lfp-ext-explicit-badge {
@@ -34,11 +42,14 @@ const EXT_CSS = `
   line-height: 1 !important;
   margin-right: 6px !important;
   vertical-align: -1px !important;
+  text-decoration: none !important;
   user-select: none !important;
   pointer-events: none !important;
 }
 
 .lfp-ext-link {
+  position: relative;
+  z-index: 2;
   cursor: pointer !important;
   pointer-events: auto !important;
 }
@@ -80,8 +91,14 @@ const EXT_CSS = `
 
 /* Hide track numbers on regular playlists; show them only when marked as an Album */
 body.lfp-hide-playlist-numbers .Root__main-view [role="columnheader"][aria-colindex="1"],
-body.lfp-hide-playlist-numbers .Root__main-view [data-lfp-track-num="true"] {
+body.lfp-hide-playlist-numbers #main-view [role="columnheader"][aria-colindex="1"],
+body.lfp-hide-playlist-numbers main [role="columnheader"][aria-colindex="1"],
+body.lfp-hide-playlist-numbers .Root__main-view .main-trackList-number,
+body.lfp-hide-playlist-numbers #main-view .main-trackList-number,
+body.lfp-hide-playlist-numbers main .main-trackList-number,
+body.lfp-hide-playlist-numbers [data-lfp-track-num="true"] {
   visibility: hidden !important;
+  opacity: 0 !important;
 }
 `;
 
@@ -537,7 +554,7 @@ function clearElementLinkAnnotation(el: HTMLElement): void {
  * Annotates a plain-text local artist element with exact-match streaming link(s).
  */
 async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
-  if (el.querySelector("a")) {
+  if (el.querySelector("a") || el.closest("a")) {
     clearElementLinkAnnotation(el);
     return;
   }
@@ -545,15 +562,26 @@ async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
   const rawText = getCleanText(el);
   if (!rawText) return;
 
-  if (el.dataset.lfpArtistChecked === rawText) return;
+  if (el.dataset.lfpArtistChecked === rawText || inFlightArtistEls.has(el)) return;
   clearElementLinkAnnotation(el);
-  el.dataset.lfpArtistChecked = rawText;
+  inFlightArtistEls.add(el);
 
-  const segments = await resolveArtistSegments(rawText);
+  let result: { ok: boolean; segments: Array<{ text: string; uri: string | null; separator: string }> };
+  try {
+    result = await resolveArtistSegmentsWithStatus(rawText);
+  } finally {
+    inFlightArtistEls.delete(el);
+  }
 
   // Verify the virtualized DOM row wasn't recycled while awaiting search
   if (getCleanText(el) !== rawText || !el.isConnected) return;
 
+  // Only remember the check result if a Spotify search backend actually answered cleanly
+  if (result.ok) {
+    el.dataset.lfpArtistChecked = rawText;
+  }
+
+  const { segments } = result;
   const hasAnyMatch = segments.some((s) => Boolean(s.uri));
   if (!hasAnyMatch) return;
 
@@ -565,9 +593,14 @@ async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
   }
 
   // Multi-artist local tag
+  const existingBadge = el.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]');
   const container = document.createElement("span");
   container.className = "lfp-ext-multi-artist";
   container.dataset.lfpMultiFor = "true";
+
+  if (existingBadge) {
+    container.appendChild(existingBadge);
+  }
 
   for (const seg of segments) {
     if (seg.uri) {
@@ -596,7 +629,7 @@ async function enhanceLocalAlbumElement(
   el: HTMLElement,
   artistContext?: string
 ): Promise<void> {
-  if (el.querySelector("a")) {
+  if (el.querySelector("a") || el.closest("a")) {
     clearElementLinkAnnotation(el);
     return;
   }
@@ -605,25 +638,120 @@ async function enhanceLocalAlbumElement(
   if (!rawText) return;
 
   const checkKey = `${rawText}::${artistContext ?? ""}`;
-  if (el.dataset.lfpAlbumChecked === checkKey) return;
+  if (el.dataset.lfpAlbumChecked === checkKey || inFlightAlbumEls.has(el)) return;
   clearElementLinkAnnotation(el);
-  el.dataset.lfpAlbumChecked = checkKey;
+  inFlightAlbumEls.add(el);
 
-  const match = await resolveAlbumExact(rawText, artistContext);
+  let result: { ok: boolean; match: { uri: string; name: string } | null };
+  try {
+    result = await resolveAlbumExactWithStatus(rawText, artistContext);
+  } finally {
+    inFlightAlbumEls.delete(el);
+  }
+
   if (getCleanText(el) !== rawText || !el.isConnected) return;
-  if (!match?.uri) return;
 
-  el.setAttribute("data-lfp-uri", match.uri);
-  el.setAttribute("title", `Go to album: ${match.name}`);
+  if (result.ok) {
+    el.dataset.lfpAlbumChecked = checkKey;
+  }
+
+  if (!result.match?.uri) return;
+
+  el.setAttribute("data-lfp-uri", result.match.uri);
+  el.setAttribute("title", `Go to album: ${result.match.name}`);
   el.classList.add("lfp-ext-link");
 }
 
 /**
- * Structurally locates the artist subtitle element inside a `[data-testid="tracklist-row"]`
+ * Finds all currently rendered tracklist rows in the main view across both
+ * Spotify 1.2.x (`[data-testid="tracklist-row"]` / `.main-trackList-trackListRow`)
+ * and Spotify 1.3.x (`[role="grid"] [role="row"]` without legacy classes).
+ */
+function getVisibleTrackRows(): HTMLElement[] {
+  const mainRoot =
+    document.querySelector<HTMLElement>(".Root__main-view, #main-view, main") ?? document.body;
+
+  const rawMatches = mainRoot.querySelectorAll<HTMLElement>(
+    [
+      '[data-testid="tracklist-row"]',
+      ".main-trackList-trackListRow",
+      '[role="grid"] [role="row"]',
+    ].join(", ")
+  );
+
+  const uniqueRows = new Set<HTMLElement>();
+  for (const el of rawMatches) {
+    if (el.querySelector('[role="columnheader"]')) continue;
+    const row = (el.closest('[role="row"]') as HTMLElement | null) ?? el;
+    if (row.querySelector('[role="columnheader"]')) continue;
+    const hasTrackCells = Boolean(
+      row.querySelector('[aria-colindex="1"]') || row.querySelector('[aria-colindex="2"]')
+    );
+    if (!hasTrackCells) continue;
+    uniqueRows.add(row);
+  }
+
+  return Array.from(uniqueRows);
+}
+
+/**
+ * Extracts a row's Spotify track/local URI from Spotify's React Fiber tree (works
+ * across Spotify 1.2.x and 1.3.x so per-track explicit overrides work natively).
+ */
+function getRowItemUri(row: HTMLElement): string | null {
+  const targets: HTMLElement[] = [row];
+  const inner = row.firstElementChild as HTMLElement | null;
+  if (inner) targets.push(inner);
+
+  for (const target of targets) {
+    const fiberKey = Object.keys(target).find((k) => k.startsWith("__reactFiber$"));
+    let fiber: any = fiberKey ? (target as any)[fiberKey] : null;
+    for (let depth = 0; fiber && depth <= 10; depth++, fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      if (!props || typeof props !== "object") continue;
+      for (const candidate of [
+        props.uri,
+        props.item?.uri,
+        props.track?.uri,
+        props.value?.uri,
+        props.data?.uri,
+      ]) {
+        if (
+          typeof candidate === "string" &&
+          (candidate.startsWith("spotify:track:") || candidate.startsWith("spotify:local:"))
+        ) {
+          return candidate;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function hasNativeExplicitBadge(row: HTMLElement): boolean {
+  if (row.querySelector('[aria-label="Explicit"]:not([data-lfp-explicit-badge])')) {
+    return true;
+  }
+  const tags = row.querySelectorAll<HTMLElement>('.main-tag-container, [title="Explicit"]');
+  for (const tag of tags) {
+    if (tag.dataset.lfpExplicitBadge === "true") continue;
+    const text = (tag.textContent ?? "").trim();
+    if (text === "E" || text === "Explicit") {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Structurally locates the artist subtitle element inside a tracklist row
  * by walking actual text nodes in column 2 — completely independent of Spotify's hashed CSS classes.
  */
 function findRowArtistElement(row: HTMLElement): HTMLElement | null {
-  const legacy = row.querySelector<HTMLElement>(".main-trackList-rowSubTitle");
+  const legacy = row.querySelector<HTMLElement>(
+    ".main-trackList-rowSubTitle, .main-trackList-rowMainContentSubTitle"
+  );
   if (legacy) return legacy;
 
   const col2 =
@@ -642,7 +770,7 @@ function findRowArtistElement(row: HTMLElement): HTMLElement | null {
     const parent = textNode.parentElement;
     if (!parent) continue;
     if (parent.closest('[data-lfp-explicit-badge="true"], [aria-label="Explicit"]')) continue;
-    if (parent.dataset.lfpMultiFor === "true") continue;
+    if (parent.closest('[data-lfp-multi-for="true"]')) continue;
 
     if (!lineHosts.some((h) => h === parent || h.contains(parent) || parent.contains(h))) {
       lineHosts.push(parent);
@@ -669,7 +797,15 @@ function findRowArtistElement(row: HTMLElement): HTMLElement | null {
 }
 
 function setElementExplicitBadge(targetEl: HTMLElement, show: boolean): void {
-  const existing = targetEl.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]');
+  const multiSibling = targetEl.nextElementSibling as HTMLElement | null;
+  const hostEl = multiSibling?.dataset.lfpMultiFor === "true" ? multiSibling : targetEl;
+
+  // Clean up any stale badge left on the non-host sibling
+  if (hostEl !== targetEl) {
+    targetEl.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]')?.remove();
+  }
+
+  const existing = hostEl.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]');
   if (show) {
     if (!existing) {
       const badge = document.createElement("span");
@@ -678,7 +814,7 @@ function setElementExplicitBadge(targetEl: HTMLElement, show: boolean): void {
       badge.setAttribute("aria-label", "Explicit");
       badge.setAttribute("title", "Explicit");
       badge.textContent = "E";
-      targetEl.insertBefore(badge, targetEl.firstChild);
+      hostEl.insertBefore(badge, hostEl.firstChild);
     }
   } else if (existing) {
     existing.remove();
@@ -719,7 +855,7 @@ function enhanceVisibleTrackRows(): void {
     settings.enableNativePlaylistEnhancements &&
     store.isPlaylistExplicit(playlistUri!);
 
-  const rows = document.querySelectorAll<HTMLElement>('[data-testid="tracklist-row"]');
+  const rows = getVisibleTrackRows();
 
   for (const row of rows) {
     // --- 0. Tag pure numeric track index elements in col 1 (never touches play button or playing icon) ---
@@ -731,7 +867,12 @@ function enhanceVisibleTrackRows(): void {
         while ((tNode = walker.nextNode() as Text | null)) {
           const val = (tNode.nodeValue ?? "").trim();
           const parent = tNode.parentElement;
-          if (parent && !parent.closest("button") && /^\d+$/.test(val)) {
+          if (
+            parent &&
+            parent.tagName !== "BUTTON" &&
+            !parent.querySelector("svg, img") &&
+            /^\d+$/.test(val)
+          ) {
             parent.dataset.lfpTrackNum = "true";
           }
         }
@@ -741,17 +882,22 @@ function enhanceVisibleTrackRows(): void {
     const artistEl = findRowArtistElement(row);
     if (!artistEl) continue;
 
-    // --- 1. Explicit (E) badge injection ---
-    const hasNativeExplicit = Boolean(
-      row.querySelector('[aria-label="Explicit"]:not([data-lfp-explicit-badge]), .main-tag-container')
-    );
-    setElementExplicitBadge(artistEl, forceExplicit && !hasNativeExplicit);
+    // --- 1. Explicit (E) badge injection (playlist-wide + per-track overrides) ---
+    const rowTrackUri = getRowItemUri(row);
+    const shouldBeExplicit =
+      settings.enableNativePlaylistEnhancements &&
+      (rowTrackUri
+        ? store.isTrackExplicit(rowTrackUri, playlistUri, false)
+        : forceExplicit);
+
+    const hasNativeExplicit = hasNativeExplicitBadge(row);
+    setElementExplicitBadge(artistEl, shouldBeExplicit && !hasNativeExplicit);
 
     // --- 2. Exact-match local file artist & album links ---
     if (!settings.enableLocalLinks) continue;
 
     const rowArtistText = getCleanText(artistEl);
-    if (!artistEl.querySelector("a")) {
+    if (!artistEl.querySelector("a") && !artistEl.closest("a")) {
       void enhanceLocalArtistElement(artistEl);
     }
 
@@ -760,11 +906,75 @@ function enhanceVisibleTrackRows(): void {
     if (albumCell && !albumCell.querySelector("a")) {
       const albumSpan =
         albumCell.querySelector<HTMLElement>('[data-encore-id="text"], span') ?? albumCell;
-      if (albumSpan && !albumSpan.querySelector("a")) {
+      if (albumSpan && !albumSpan.querySelector("a") && !albumSpan.closest("a")) {
         void enhanceLocalAlbumElement(albumSpan, rowArtistText);
       }
     }
   }
+}
+
+/**
+ * Finds the bottom-left Now Playing artist text element across Spotify 1.2.x and 1.3.x.
+ */
+function findNowPlayingArtistElement(widget: HTMLElement): HTMLElement | null {
+  // Strategy A: Standard Spotify selectors
+  const direct =
+    widget.querySelector<HTMLElement>('[data-testid="context-item-info-subtitles"]') ??
+    widget.querySelector<HTMLElement>(".main-trackInfo-artists");
+  if (direct) {
+    const inner = direct.querySelector<HTMLElement>(
+      'span:not([data-lfp-explicit-badge="true"]), [data-encore-id="text"]'
+    );
+    return inner ?? direct;
+  }
+
+  // Strategy B: Spotify 1.3.x `.main-nowPlayingWidget-trackInfo` (2nd text line)
+  const trackInfo = widget.querySelector<HTMLElement>(".main-nowPlayingWidget-trackInfo");
+  if (trackInfo) {
+    const textEls = Array.from(
+      trackInfo.querySelectorAll<HTMLElement>('[data-encore-id="text"], span, div')
+    ).filter((el) => el.children.length === 0 && getCleanText(el).length > 0);
+    if (textEls.length >= 2) {
+      return textEls[1];
+    }
+  }
+
+  // Strategy C: Match the active track's artist metadata text inside the widget
+  const item = Spicetify.Player?.data?.item;
+  const expectedNames = new Set<string>();
+  if (item?.artists?.length) {
+    const joined = normalizeExact(
+      item.artists.map((a) => a.name ?? "").filter(Boolean).join(", ")
+    );
+    if (joined) expectedNames.add(joined);
+    const first = normalizeExact(item.artists[0]?.name ?? "");
+    if (first) expectedNames.add(first);
+  }
+  if (item?.metadata?.artist_name) {
+    const metaArtist = normalizeExact(item.metadata.artist_name);
+    if (metaArtist) expectedNames.add(metaArtist);
+  }
+  if (item?.uri && isLocalTrackUri(item.uri)) {
+    const parsed = parseLocalUri(item.uri);
+    if (parsed?.artist) {
+      expectedNames.add(normalizeExact(parsed.artist));
+    }
+  }
+
+  if (expectedNames.size > 0) {
+    const walker = document.createTreeWalker(widget, NodeFilter.SHOW_TEXT);
+    let tNode: Text | null;
+    while ((tNode = walker.nextNode() as Text | null)) {
+      const parent = tNode.parentElement;
+      if (!parent || parent.closest('[data-lfp-multi-for="true"]')) continue;
+      const val = normalizeExact(tNode.nodeValue ?? "");
+      if (val && expectedNames.has(val)) {
+        return parent;
+      }
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -773,54 +983,36 @@ function enhanceVisibleTrackRows(): void {
  */
 function enhanceNowPlayingBar(): void {
   const settings = store.getState().settings;
-  const playerData = Spicetify.Player?.data;
-  const item = playerData?.item;
+  const item = Spicetify.Player?.data?.item;
 
   const widget = document.querySelector<HTMLElement>(
-    '[data-testid="now-playing-widget"], .main-nowPlayingWidget-nowPlaying, footer'
+    '[data-testid="now-playing-widget"], .main-nowPlayingWidget-nowPlaying, [data-testid="now-playing-bar"], footer'
   );
   if (!widget) return;
 
-  // Locate the artist subtitle container structurally (with text-match fallback)
-  let subtitleContainer =
-    widget.querySelector<HTMLElement>('[data-testid="context-item-info-subtitles"]') ??
-    widget.querySelector<HTMLElement>(".main-trackInfo-artists");
-
-  if (!subtitleContainer && item?.artists?.length) {
-    const expectedFull = normalizeExact(
-      item.artists.map((a) => a.name ?? "").filter(Boolean).join(", ")
-    );
-    const expectedFirst = normalizeExact(item.artists[0]?.name ?? "");
-    const walker = document.createTreeWalker(widget, NodeFilter.SHOW_TEXT);
-    let tNode: Text | null;
-    while ((tNode = walker.nextNode() as Text | null)) {
-      const val = normalizeExact(tNode.nodeValue ?? "");
-      if (val && (val === expectedFull || val === expectedFirst)) {
-        subtitleContainer = tNode.parentElement;
-        break;
-      }
-    }
-  }
-
-  if (!subtitleContainer) return;
+  const artistEl = findNowPlayingArtistElement(widget);
+  if (!artistEl) return;
 
   // Never show an injected E badge in the bottom-left Now Playing bar
-  setElementExplicitBadge(subtitleContainer, false);
-
-  if (!item?.uri) return;
-
-  // Exact-match artist linking for local files in the bottom-left Now Playing bar
-  if (!settings.enableLocalLinks) return;
-  if (!isLocalTrackUri(item.uri)) return;
-
-  const artistSpan =
-    subtitleContainer.querySelector<HTMLElement>(
-      'span:not([data-lfp-explicit-badge="true"]), [data-encore-id="text"]'
-    ) ?? subtitleContainer;
-
-  if (artistSpan && !artistSpan.querySelector("a")) {
-    void enhanceLocalArtistElement(artistSpan);
+  setElementExplicitBadge(artistEl, false);
+  if (artistEl.parentElement) {
+    setElementExplicitBadge(artistEl.parentElement, false);
   }
+
+  if (!settings.enableLocalLinks) return;
+
+  const hasNativeLink = Boolean(artistEl.querySelector("a") || artistEl.closest("a"));
+  if (hasNativeLink) {
+    clearElementLinkAnnotation(artistEl);
+    return;
+  }
+
+  const isLocal = Boolean(
+    item?.isLocal || (item?.uri && isLocalTrackUri(item.uri)) || !hasNativeLink
+  );
+  if (!isLocal) return;
+
+  void enhanceLocalArtistElement(artistEl);
 }
 
 (async function main() {
@@ -871,5 +1063,8 @@ function enhanceNowPlayingBar(): void {
   void hydrateAllCustomAlbums().then(() => scheduleEnhance());
 
   scheduleEnhance();
+  // Re-run shortly after launch once Spotify finishes hydrating GraphQL definitions & rows
+  setTimeout(scheduleEnhance, 1200);
+  setTimeout(scheduleEnhance, 3500);
   console.log("[Local Files +] Extension active.");
 })();

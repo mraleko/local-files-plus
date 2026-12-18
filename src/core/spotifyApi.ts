@@ -1,5 +1,7 @@
 import {
   extractIdFromUri,
+  findExactAlbumMatch,
+  findExactArtistMatch,
   normalizePlaylistUri,
   parseLocalUri,
   type AlbumCandidate,
@@ -490,6 +492,12 @@ async function getSpotifyAccessToken(): Promise<string | null> {
         return state.token.accessToken;
       }
     }
+    if (authApi?._tokenProvider) {
+      const tokenRes = await authApi._tokenProvider();
+      if (tokenRes?.accessToken) {
+        return tokenRes.accessToken;
+      }
+    }
   } catch {
     // Ignore and fall back
   }
@@ -499,10 +507,15 @@ async function getSpotifyAccessToken(): Promise<string | null> {
 /**
  * Recursively collects Spotify artist nodes from any GraphQL search response shape.
  */
-function extractGraphQLArtists(node: any, out: ArtistCandidate[], seen: Set<string>): void {
-  if (!node || typeof node !== "object") return;
+function extractGraphQLArtists(
+  node: any,
+  out: ArtistCandidate[],
+  seen: Set<string>,
+  depth = 0
+): void {
+  if (!node || typeof node !== "object" || depth > 18) return;
   if (Array.isArray(node)) {
-    for (const item of node) extractGraphQLArtists(item, out, seen);
+    for (const item of node) extractGraphQLArtists(item, out, seen, depth + 1);
     return;
   }
 
@@ -523,7 +536,7 @@ function extractGraphQLArtists(node: any, out: ArtistCandidate[], seen: Set<stri
   for (const key of Object.keys(node)) {
     const val = node[key];
     if (val && typeof val === "object") {
-      extractGraphQLArtists(val, out, seen);
+      extractGraphQLArtists(val, out, seen, depth + 1);
     }
   }
 }
@@ -531,10 +544,15 @@ function extractGraphQLArtists(node: any, out: ArtistCandidate[], seen: Set<stri
 /**
  * Recursively collects Spotify album nodes from any GraphQL search response shape.
  */
-function extractGraphQLAlbums(node: any, out: AlbumCandidate[], seen: Set<string>): void {
-  if (!node || typeof node !== "object") return;
+function extractGraphQLAlbums(
+  node: any,
+  out: AlbumCandidate[],
+  seen: Set<string>,
+  depth = 0
+): void {
+  if (!node || typeof node !== "object" || depth > 18) return;
   if (Array.isArray(node)) {
-    for (const item of node) extractGraphQLAlbums(item, out, seen);
+    for (const item of node) extractGraphQLAlbums(item, out, seen, depth + 1);
     return;
   }
 
@@ -558,27 +576,99 @@ function extractGraphQLAlbums(node: any, out: AlbumCandidate[], seen: Set<string
   for (const key of Object.keys(node)) {
     const val = node[key];
     if (val && typeof val === "object") {
-      extractGraphQLAlbums(val, out, seen);
+      extractGraphQLAlbums(val, out, seen, depth + 1);
     }
   }
 }
 
-function getSearchGraphQLDef(preferKey: "searchArtists" | "searchAlbums"): any {
+interface GraphQLSearchAttempt {
+  key: string;
+  def: any;
+  variables: Record<string, any>;
+}
+
+/**
+ * Builds an ordered list of available internal Spotify GraphQL search queries.
+ * In Spotify 1.2.x / 1.3.x desktop builds, `searchModalResults` and `searchSuggestions`
+ * are loaded at startup, whereas `searchArtists`/`searchAlbums`/`searchDesktop` only
+ * register once the user visits the Search page.
+ */
+function getGraphQLSearchAttempts(
+  query: string,
+  preferKey: "searchArtists" | "searchAlbums"
+): GraphQLSearchAttempt[] {
   const defs = Spicetify.GraphQL?.Definitions;
-  if (!defs) return null;
-  if (defs[preferKey]) return defs[preferKey];
-  if (defs.searchDesktop) return defs.searchDesktop;
-  const fallbackKey = Object.keys(defs).find((k) =>
-    k.toLowerCase().includes("searchdesktop")
-  );
-  return fallbackKey ? defs[fallbackKey] : null;
+  if (!defs) return [];
+
+  const searchTermVars = {
+    searchTerm: query,
+    offset: 0,
+    limit: 20,
+    numberOfTopResults: 20,
+    includeAudiobooks: false,
+    includeArtistHasConcertsField: false,
+    includePreReleases: false,
+    includeAlbumPreReleases: false,
+    includeLocalConcertsField: false,
+    includeAuthors: false,
+    includeEpisodeContentRatingsV2: false,
+  };
+
+  const suggestionsVars = {
+    query,
+    offset: 0,
+    limit: 30,
+    numberOfTopResults: 30,
+    includeAuthors: false,
+    includeAlbumPreReleases: false,
+    includeEpisodeContentRatingsV2: false,
+  };
+
+  const orderedKeys: string[] = [
+    preferKey,
+    "searchModalResults",
+    "searchSuggestions",
+    "searchDesktop",
+  ];
+
+  // Append any additional search* definitions exposed by newer client builds
+  for (const key of Object.keys(defs)) {
+    if (/^search/i.test(key) && !orderedKeys.includes(key)) {
+      orderedKeys.push(key);
+    }
+  }
+
+  const attempts: GraphQLSearchAttempt[] = [];
+  for (const key of orderedKeys) {
+    const def = defs[key];
+    if (!def) continue;
+    const isSuggestions = key.toLowerCase().includes("suggestion");
+    attempts.push({
+      key,
+      def,
+      variables: isSuggestions ? suggestionsVars : searchTermVars,
+    });
+  }
+
+  return attempts;
+}
+
+async function runGraphQLQuery(
+  def: any,
+  variables: Record<string, any>
+): Promise<any> {
+  const requester = Spicetify.GraphQL?.Request ?? Spicetify.Platform?.GraphQLLoader;
+  if (!requester) return null;
+  return requester(def, variables);
 }
 
 /**
  * Searches Spotify artists via:
- * 1. Direct Web API fetch with the client's live Session accessToken
+ * 1. Spotify's internal GraphQL search queries (`searchArtists`, `searchModalResults`, `searchSuggestions`, `searchDesktop`)
  * 2. Spicetify.CosmosAsync Web API GET
- * 3. Spicetify.GraphQL persisted search query with recursive node extraction
+ * 3. Direct Web API fetch with the client's live OAuth token
+ *
+ * Stops immediately as soon as an exact match is found.
  */
 export async function searchArtistCandidates(
   query: string
@@ -586,10 +676,58 @@ export async function searchArtistCandidates(
   const trimmed = query.trim();
   if (!trimmed) return { ok: true, candidates: [] };
 
+  const allCandidates: ArtistCandidate[] = [];
+  const seenUris = new Set<string>();
+  let anySucceeded = false;
+
+  const mergeAndCheckExact = (incoming: ArtistCandidate[]): boolean => {
+    for (const c of incoming) {
+      if (c.uri && c.name && !seenUris.has(c.uri)) {
+        seenUris.add(c.uri);
+        allCandidates.push(c);
+      }
+    }
+    return Boolean(findExactArtistMatch(trimmed, allCandidates));
+  };
+
+  // Strategy 1: Internal Spotify GraphQL search (works reliably on Spotify 1.2.x & 1.3.x without Web API 401/403)
+  for (const attempt of getGraphQLSearchAttempts(trimmed, "searchArtists")) {
+    try {
+      const res = await runGraphQLQuery(attempt.def, attempt.variables);
+      if (res?.data) {
+        anySucceeded = true;
+        const found: ArtistCandidate[] = [];
+        extractGraphQLArtists(res.data, found, new Set());
+        if (mergeAndCheckExact(found)) {
+          return { ok: true, candidates: allCandidates };
+        }
+      }
+    } catch (err) {
+      console.debug(`[Local Files +] GraphQL ${attempt.key} artist search failed:`, err);
+    }
+  }
+
   const encoded = encodeURIComponent(trimmed);
   const url = `https://api.spotify.com/v1/search?q=${encoded}&type=artist&limit=10`;
 
-  // Strategy 1: Direct fetch with desktop client's live OAuth token
+  // Strategy 2: CosmosAsync internal Web API search
+  try {
+    const res = await Spicetify.CosmosAsync.get(url);
+    if (res && !res.error && res.artists) {
+      anySucceeded = true;
+      const items: any[] = res.artists.items ?? [];
+      const found = items
+        .filter((a) => a?.name && a?.uri)
+        .map((a) => ({ name: String(a.name), uri: String(a.uri) }));
+      if (mergeAndCheckExact(found)) {
+        return { ok: true, candidates: allCandidates };
+      }
+    }
+  } catch (err) {
+    console.debug("[Local Files +] CosmosAsync artist search failed:", err);
+  }
+
+  // Strategy 3: Direct fetch with desktop client's live OAuth token
   try {
     const token = await getSpotifyAccessToken();
     if (token) {
@@ -598,61 +736,26 @@ export async function searchArtistCandidates(
       });
       if (resp.ok) {
         const res = await resp.json();
+        anySucceeded = true;
         const items: any[] = res?.artists?.items ?? [];
-        const candidates = items
+        const found = items
           .filter((a) => a?.name && a?.uri)
           .map((a) => ({ name: String(a.name), uri: String(a.uri) }));
-        return { ok: true, candidates };
+        mergeAndCheckExact(found);
       }
     }
   } catch (err) {
     console.debug("[Local Files +] Token fetch artist search failed:", err);
   }
 
-  // Strategy 2: CosmosAsync internal Web API search
-  try {
-    const res = await Spicetify.CosmosAsync.get(url);
-    if (res && !res.error && res.artists) {
-      const items: any[] = res.artists.items ?? [];
-      const candidates = items
-        .filter((a) => a?.name && a?.uri)
-        .map((a) => ({ name: String(a.name), uri: String(a.uri) }));
-      return { ok: true, candidates };
-    }
-  } catch (err) {
-    console.debug("[Local Files +] CosmosAsync artist search failed:", err);
-  }
-
-  // Strategy 3: Internal GraphQL search with recursive extraction
-  try {
-    const def = getSearchGraphQLDef("searchArtists");
-    if (def && Spicetify.GraphQL?.Request) {
-      const res = await Spicetify.GraphQL.Request(def, {
-        searchTerm: trimmed,
-        offset: 0,
-        limit: 10,
-        numberOfTopResults: 5,
-        includeAudiobooks: false,
-        includeArtistHasConcertsField: false,
-        includePreReleases: false,
-        includeLocalConcertsField: false,
-        includeAuthors: false,
-      });
-      if (res?.data) {
-        const candidates: ArtistCandidate[] = [];
-        extractGraphQLArtists(res.data, candidates, new Set());
-        return { ok: true, candidates };
-      }
-    }
-  } catch (err) {
-    console.debug("[Local Files +] GraphQL artist search failed:", err);
-  }
-
-  return { ok: false, candidates: [] };
+  return { ok: anySucceeded, candidates: allCandidates };
 }
 
 /**
- * Searches Spotify albums via Session token fetch, CosmosAsync, and GraphQL fallback.
+ * Searches Spotify albums via internal GraphQL (`searchAlbums`, `searchModalResults`,
+ * `searchSuggestions`, `searchDesktop`), CosmosAsync, and live OAuth token fallback.
+ *
+ * Stops immediately as soon as an exact match is found.
  */
 export async function searchAlbumCandidates(
   albumQuery: string,
@@ -664,41 +767,48 @@ export async function searchAlbumCandidates(
   const combinedQuery = artistHint?.trim()
     ? `${trimmedAlbum} ${artistHint.trim()}`
     : trimmedAlbum;
-  const encoded = encodeURIComponent(combinedQuery);
-  const url = `https://api.spotify.com/v1/search?q=${encoded}&type=album&limit=10`;
 
-  // Strategy 1: Direct fetch with desktop client's live OAuth token
-  try {
-    const token = await getSpotifyAccessToken();
-    if (token) {
-      const resp = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (resp.ok) {
-        const res = await resp.json();
-        const items: any[] = res?.albums?.items ?? [];
-        const candidates = items
-          .filter((al) => al?.name && al?.uri)
-          .map((al) => ({
-            name: String(al.name),
-            uri: String(al.uri),
-            artists: Array.isArray(al.artists)
-              ? al.artists.map((a: any) => String(a?.name ?? "")).filter(Boolean)
-              : [],
-          }));
-        return { ok: true, candidates };
+  const allCandidates: AlbumCandidate[] = [];
+  const seenUris = new Set<string>();
+  let anySucceeded = false;
+
+  const mergeAndCheckExact = (incoming: AlbumCandidate[]): boolean => {
+    for (const c of incoming) {
+      if (c.uri && c.name && !seenUris.has(c.uri)) {
+        seenUris.add(c.uri);
+        allCandidates.push(c);
       }
     }
-  } catch (err) {
-    console.debug("[Local Files +] Token fetch album search failed:", err);
+    return Boolean(findExactAlbumMatch(trimmedAlbum, allCandidates, artistHint));
+  };
+
+  // Strategy 1: Internal Spotify GraphQL search
+  for (const attempt of getGraphQLSearchAttempts(combinedQuery, "searchAlbums")) {
+    try {
+      const res = await runGraphQLQuery(attempt.def, attempt.variables);
+      if (res?.data) {
+        anySucceeded = true;
+        const found: AlbumCandidate[] = [];
+        extractGraphQLAlbums(res.data, found, new Set());
+        if (mergeAndCheckExact(found)) {
+          return { ok: true, candidates: allCandidates };
+        }
+      }
+    } catch (err) {
+      console.debug(`[Local Files +] GraphQL ${attempt.key} album search failed:`, err);
+    }
   }
+
+  const encoded = encodeURIComponent(combinedQuery);
+  const url = `https://api.spotify.com/v1/search?q=${encoded}&type=album&limit=10`;
 
   // Strategy 2: CosmosAsync Web API search
   try {
     const res = await Spicetify.CosmosAsync.get(url);
     if (res && !res.error && res.albums) {
+      anySucceeded = true;
       const items: any[] = res.albums.items ?? [];
-      const candidates = items
+      const found = items
         .filter((al) => al?.name && al?.uri)
         .map((al) => ({
           name: String(al.name),
@@ -707,38 +817,42 @@ export async function searchAlbumCandidates(
             ? al.artists.map((a: any) => String(a?.name ?? "")).filter(Boolean)
             : [],
         }));
-      return { ok: true, candidates };
+      if (mergeAndCheckExact(found)) {
+        return { ok: true, candidates: allCandidates };
+      }
     }
   } catch (err) {
     console.debug("[Local Files +] CosmosAsync album search failed:", err);
   }
 
-  // Strategy 3: Internal GraphQL search with recursive extraction
+  // Strategy 3: Direct fetch with desktop client's live OAuth token
   try {
-    const def = getSearchGraphQLDef("searchAlbums");
-    if (def && Spicetify.GraphQL?.Request) {
-      const res = await Spicetify.GraphQL.Request(def, {
-        searchTerm: combinedQuery,
-        offset: 0,
-        limit: 10,
-        numberOfTopResults: 5,
-        includeAudiobooks: false,
-        includeArtistHasConcertsField: false,
-        includePreReleases: false,
-        includeLocalConcertsField: false,
-        includeAuthors: false,
+    const token = await getSpotifyAccessToken();
+    if (token) {
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
       });
-      if (res?.data) {
-        const candidates: AlbumCandidate[] = [];
-        extractGraphQLAlbums(res.data, candidates, new Set());
-        return { ok: true, candidates };
+      if (resp.ok) {
+        const res = await resp.json();
+        anySucceeded = true;
+        const items: any[] = res?.albums?.items ?? [];
+        const found = items
+          .filter((al) => al?.name && al?.uri)
+          .map((al) => ({
+            name: String(al.name),
+            uri: String(al.uri),
+            artists: Array.isArray(al.artists)
+              ? al.artists.map((a: any) => String(a?.name ?? "")).filter(Boolean)
+              : [],
+          }));
+        mergeAndCheckExact(found);
       }
     }
   } catch (err) {
-    console.debug("[Local Files +] GraphQL album search failed:", err);
+    console.debug("[Local Files +] Token fetch album search failed:", err);
   }
 
-  return { ok: false, candidates: [] };
+  return { ok: anySucceeded, candidates: allCandidates };
 }
 
 /**

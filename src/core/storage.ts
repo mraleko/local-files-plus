@@ -7,7 +7,7 @@ import type {
 } from "./types";
 
 export const STATE_STORAGE_KEY = "local-files-plus:v1:state";
-export const LINK_CACHE_STORAGE_KEY = "local-files-plus:v2:link-cache";
+export const LINK_CACHE_STORAGE_KEY = "local-files-plus:v3:link-cache";
 export const STATE_CHANGE_EVENT = "lfp:state-changed";
 
 const HIT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
