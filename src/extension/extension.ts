@@ -51,6 +51,10 @@ const EXT_CSS = `
   pointer-events: none !important;
 }
 
+.lfp-ext-grid-subtitle {
+  grid-area: subtitle !important;
+}
+
 .lfp-ext-explicit-badge {
   display: inline-flex !important;
   align-items: center !important;
@@ -914,7 +918,8 @@ function findBadgesGridContainer(
     if (
       (cs.display === "grid" || cs.display === "inline-grid") &&
       cs.gridTemplateAreas &&
-      cs.gridTemplateAreas.includes("badges")
+      cs.gridTemplateAreas.includes("badges") &&
+      cs.gridTemplateAreas.includes("subtitle")
     ) {
       return { grid: parent, artistChild: child };
     }
@@ -932,6 +937,9 @@ function clearRowExplicitBadges(scope: HTMLElement): void {
   scope
     .querySelectorAll<HTMLElement>(".lfp-ext-artist-with-badge")
     .forEach((el) => el.classList.remove("lfp-ext-artist-with-badge"));
+  scope
+    .querySelectorAll<HTMLElement>(".lfp-ext-grid-subtitle")
+    .forEach((el) => el.classList.remove("lfp-ext-grid-subtitle"));
 }
 
 /**
@@ -971,6 +979,7 @@ function setRowExplicitBadge(
       slot.appendChild(createExplicitBadgeElement(false));
       grid.insertBefore(slot, artistChild);
     }
+    artistChild.classList.add("lfp-ext-grid-subtitle");
     return;
   }
 
