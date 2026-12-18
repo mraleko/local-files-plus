@@ -39,11 +39,14 @@ const EXT_CSS = `
   --lfp-e-font-size: 9px;
   --lfp-e-font-weight: 700;
   --lfp-e-font-family: inherit;
-  --lfp-e-gap: 4px;
 }
 
 .lfp-ext-grid-has-badge {
-  column-gap: var(--lfp-e-gap) !important;
+  column-gap: 4px !important;
+}
+
+.lfp-ext-grid-has-badge--2col {
+  grid-template-columns: auto 1fr !important;
 }
 
 .lfp-ext-badge-slot {
@@ -81,7 +84,7 @@ const EXT_CSS = `
 }
 
 .lfp-ext-explicit-badge--inline {
-  margin-right: var(--lfp-e-gap) !important;
+  margin-right: 4px !important;
 }
 
 .lfp-ext-explicit-badge--svg {
@@ -147,6 +150,61 @@ const EXT_CSS = `
 .lfp-ext-back-to-albums:hover {
   background: rgba(0, 0, 0, 0.78);
   transform: scale(1.03);
+}
+
+/* Native-matching Album Artist field injected into Spotify's Edit details modal */
+.lfp-edit-artist-field {
+  grid-column: 1 / -1 !important;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  margin-bottom: 4px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.lfp-edit-artist-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lfp-edit-artist-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.7);
+  letter-spacing: 0.02em;
+}
+
+.lfp-edit-artist-hint {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.lfp-edit-artist-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--spice-text, #ffffff);
+  font-family: inherit;
+  font-size: 14px;
+  box-sizing: border-box;
+  outline: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.lfp-edit-artist-input::placeholder {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.lfp-edit-artist-input:focus {
+  background: #333333;
+  border-color: rgba(255, 255, 255, 0.25);
 }
 
 /* Hide track numbers on regular playlists; show them only when marked as an Album */
@@ -841,7 +899,6 @@ function syncNativeExplicitBadgeStyle(): void {
         if (svgColor) {
           document.documentElement.style.setProperty("--lfp-e-color", svgColor);
         }
-        syncNativeExplicitGap(el, svgRect);
         nativeExplicitSvgHtml = svg.outerHTML;
         nativeExplicitSynced = true;
         // Upgrade any already-injected badges on screen to the exact native SVG
@@ -880,22 +937,9 @@ function syncNativeExplicitBadgeStyle(): void {
       if (cs.fontFamily) {
         rootStyle.setProperty("--lfp-e-font-family", cs.fontFamily);
       }
-      syncNativeExplicitGap(el, boxRect);
       nativeExplicitSynced = true;
       return;
     }
-  }
-}
-
-function syncNativeExplicitGap(badgeEl: HTMLElement, badgeRect: DOMRect): void {
-  const nativeRow = badgeEl.closest<HTMLElement>('[role="row"], [data-testid="tracklist-row"]');
-  if (!nativeRow) return;
-  const nativeArtist = findRowArtistElement(nativeRow);
-  if (!nativeArtist) return;
-  const artistRect = nativeArtist.getBoundingClientRect();
-  const gapPx = Math.round(artistRect.left - badgeRect.right);
-  if (gapPx >= 2 && gapPx <= 12) {
-    document.documentElement.style.setProperty("--lfp-e-gap", `${gapPx}px`);
   }
 }
 
@@ -961,7 +1005,10 @@ function clearRowExplicitBadges(scope: HTMLElement): void {
     .forEach((el) => el.classList.remove("lfp-ext-grid-subtitle"));
   scope
     .querySelectorAll<HTMLElement>(".lfp-ext-grid-has-badge")
-    .forEach((el) => el.classList.remove("lfp-ext-grid-has-badge"));
+    .forEach((el) => {
+      el.classList.remove("lfp-ext-grid-has-badge");
+      el.classList.remove("lfp-ext-grid-has-badge--2col");
+    });
 }
 
 /**
@@ -1002,6 +1049,10 @@ function setRowExplicitBadge(
       grid.insertBefore(slot, artistChild);
     }
     grid.classList.add("lfp-ext-grid-has-badge");
+    const colTracks = getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).filter(Boolean);
+    if (colTracks.length === 2) {
+      grid.classList.add("lfp-ext-grid-has-badge--2col");
+    }
     artistChild.classList.add("lfp-ext-grid-subtitle");
     return;
   }
@@ -1304,6 +1355,147 @@ function enhanceNowPlayingBar(): void {
   void enhanceLocalArtistElement(artistEl);
 }
 
+/**
+ * Injects an "Album artist" input into Spotify's native "Edit details" modal
+ * when editing a playlist marked as a Custom Album.
+ */
+function enhanceEditDetailsModal(): void {
+  const dialogs = document.querySelectorAll<HTMLElement>(
+    '[data-testid="playlist-edit-details-modal"], .main-playlistEditDetailsModal-container, [role="dialog"]'
+  );
+
+  let modal: HTMLElement | null = null;
+  for (const el of dialogs) {
+    if (
+      el.matches('[data-testid="playlist-edit-details-modal"], .main-playlistEditDetailsModal-container') ||
+      /^edit details$/i.test((el.getAttribute("aria-label") ?? "").trim())
+    ) {
+      modal = el;
+      break;
+    }
+    const heading = el.querySelector<HTMLElement>("h1, h2");
+    if (heading && /^edit details$/i.test((heading.textContent ?? "").trim())) {
+      modal = el;
+      break;
+    }
+  }
+
+  if (!modal) return;
+  if (modal.querySelector(".lfp-edit-artist-field")) return;
+
+  const nameInput = modal.querySelector<HTMLInputElement>(
+    'input[data-testid="playlist-edit-details-name-input"], input[name="name"], input[type="text"], input:not([type])'
+  );
+
+  // Determine which custom album this Edit details modal belongs to
+  let targetUri: string | null = null;
+  const pathUri = getCurrentPlaylistUriFromPath();
+  if (pathUri && store.isCustomAlbum(pathUri)) {
+    targetUri = pathUri;
+  } else if (nameInput?.value) {
+    const normInputName = normalizeExact(nameInput.value);
+    const match = store
+      .getAllCustomAlbumConfigs()
+      .find((c) => c.cachedName && normalizeExact(c.cachedName) === normInputName);
+    if (match) targetUri = match.playlistUri;
+  }
+
+  if (!targetUri) return;
+  const cfg = store.getAlbumConfig(targetUri);
+  if (!cfg || !cfg.isAlbum) return;
+
+  const saveBtn =
+    modal.querySelector<HTMLButtonElement>(
+      'button[data-testid="playlist-edit-details-save-button"], button[type="submit"]'
+    ) ??
+    Array.from(modal.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => (b.textContent ?? "").trim().toLowerCase() === "save"
+    ) ??
+    null;
+
+  const field = document.createElement("div");
+  field.className = "lfp-edit-artist-field";
+
+  const header = document.createElement("div");
+  header.className = "lfp-edit-artist-header";
+
+  const label = document.createElement("label");
+  label.className = "lfp-edit-artist-label";
+  label.textContent = "Album artist";
+  label.htmlFor = "lfp-edit-album-artist-input";
+
+  const hint = document.createElement("span");
+  hint.className = "lfp-edit-artist-hint";
+  hint.textContent = cfg.derivedArtist
+    ? `Auto: ${cfg.derivedArtist}`
+    : "Leave blank to auto-detect";
+
+  header.appendChild(label);
+  header.appendChild(hint);
+
+  const input = document.createElement("input");
+  input.id = "lfp-edit-album-artist-input";
+  input.type = "text";
+  input.className = "lfp-edit-artist-input";
+  input.value = cfg.customArtist ?? "";
+  input.placeholder = cfg.derivedArtist
+    ? `Auto (${cfg.derivedArtist})`
+    : "Auto-detected from most frequent track artist";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+
+  const commitArtist = () => {
+    if (!targetUri) return;
+    const nextVal = input.value.trim();
+    const nextName = nameInput?.value?.trim();
+    store.updateCustomAlbum(targetUri, {
+      customArtist: nextVal || undefined,
+      ...(nextName ? { cachedName: nextName } : {}),
+    });
+  };
+
+  // Prevent Space / letter keys from triggering Spotify's global playback shortcuts while typing
+  for (const evtName of ["keydown", "keyup", "keypress"] as const) {
+    input.addEventListener(evtName, (e) => {
+      if (e.key === "Escape") return;
+      e.stopPropagation();
+      if (evtName === "keydown" && e.key === "Enter") {
+        e.preventDefault();
+        commitArtist();
+        if (saveBtn) {
+          saveBtn.click();
+        }
+      }
+    });
+  }
+
+  field.appendChild(header);
+  field.appendChild(input);
+
+  // Hook Save button & enclosing form submission so clicking Save persists customArtist too
+  if (saveBtn) {
+    saveBtn.addEventListener("click", commitArtist, true);
+  }
+  const form = modal.querySelector("form") ?? saveBtn?.closest("form");
+  if (form) {
+    form.addEventListener("submit", commitArtist, true);
+  }
+
+  // Insert cleanly right before the Save button container (spanning full width if inside a grid)
+  if (saveBtn) {
+    const saveContainer =
+      saveBtn.parentElement &&
+      saveBtn.parentElement !== modal &&
+      saveBtn.parentElement !== form &&
+      saveBtn.parentElement.children.length <= 2
+        ? saveBtn.parentElement
+        : saveBtn;
+    saveContainer.parentElement?.insertBefore(field, saveContainer);
+  } else {
+    modal.appendChild(field);
+  }
+}
+
 (async function main() {
   const ready = await waitForSpicetify();
   if (!ready) {
@@ -1325,6 +1517,7 @@ function enhanceNowPlayingBar(): void {
       enhanceLibrarySidebar();
       enhanceVisibleTrackRows();
       enhanceNowPlayingBar();
+      enhanceEditDetailsModal();
     });
   };
 
