@@ -1,66 +1,126 @@
+<div align="center">
+
 # Local Files +
 
-A **Spicetify Custom App & Extension** that turns the native Spotify desktop client into a local-file-friendly **"Spotify+"** experience—without ever touching or modifying files on your disk.
+**Make local files feel truly native in Spotify.**  
+Turn playlists into real albums, browse an Apple Music–style library, link local songs to real artists, and keep your custom covers everywhere.
 
-## Screenshots
+[![Latest Release](https://img.shields.io/github/v/release/mraleko/local-files-plus?style=for-the-badge&color=1DB954&label=Download)](https://github.com/mraleko/local-files-plus/releases/latest)
+[![Platforms](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-Spicetify-222222?style=for-the-badge)](https://spicetify.app)
+[![License](https://img.shields.io/github/license/mraleko/local-files-plus?style=for-the-badge&color=444444)](LICENSE)
+
+[What It Does](#what-it-does) • [Install](#install) • [How to Use](#how-to-use) • [FAQ](#faq)
+
+<br />
+
+<img src="docs/screenshots/custom-album-view.png" alt="Custom Album Page and Local File Artist Sidebar" width="100%" />
+
+</div>
+
+---
+
+## What It Does
 
 ### Full-Page Library
-![Full-Page Library](docs/screenshots/library.png)
+Click the **Library** icon in the top bar to browse all your albums, custom albums, playlists, artists, and local files in a clean, full-screen grid — with instant search and the exact same pins & sorting as your Spotify sidebar.
 
-### Custom Album Page & Local File Artist Sidebar
-![Custom Album and Local File Now Playing View](docs/screenshots/custom-album-view.png)
+<img src="docs/screenshots/library.png" alt="Full-Page Library Grid" width="100%" />
 
-### Native Edit Details (Artist + Release Year) & Queue
-![Edit Details Modal and Queue](docs/screenshots/edit-details.png)
+### Turn Any Playlist Into a Real Album
+Right-click any playlist and select **Mark as album**. It transforms into a native Spotify album page — complete with:
+- **`Album`** label, artist profile photo, clickable artist name, optional **release year**, and full tracklist duration with seconds.
+- Clean 3-column album tracklist (no playlist clutter like `+ Add`, `Date added`, or `Album` columns) plus **`List` / `Compact`** view switching.
+- **`More by <Artist>`** at the bottom so it feels just like an official release.
+- **`Album • Artist`** in your left sidebar, while staying a normal synced playlist on your phone.
 
-## Features
+### Custom Cover Art Everywhere
+Play any song from a Custom Album — even official Spotify tracks mixed in with local files — and your custom album cover shows up across the **Now Playing bar**, **Now Playing View**, **Next in queue**, and **Queue**. When Autoplay or another song plays next, normal covers come right back.
 
-- **Apple Music–Style Full-Page Library**
-  - Click the **Library** icon in Spicetify's top bar to browse your entire library (Albums, Custom Albums, Playlists, Artists, Local Files, Liked Songs) in a clean full-page grid.
-  - Pulls directly from Spotify's sidebar algorithm (pinned items first, Recents / Recently added / Alphabetical / Creator sort) with instant search and a clean `← Library` return button tucked into opened pages.
-- **Turn Any Playlist into a Custom Album**
-  - Right-click any playlist → **Mark as album**.
-  - Displays locally like a real Spotify album—**`Album`** header, exact-matched artist circular avatar + clickable artist link, optional release year, exact duration with seconds (`19 songs, 53 min 12 sec`), clean 3-column tracklist (`#`, `Title`, `⏱`), no playlist clutter (`+ Add`, `Mix`, `Name & details`, `Search`, `Album`, `Date added`), native **`List` / `Compact`** view toggle, and **`More by <Artist>`** at the bottom.
-  - Edit the **Album Artist** and optional **Year** directly inside Spotify's native **Edit details** modal (automatically pre-filled with the most frequent artist in the album).
-  - Shows **`Album • <Artist>`** in the left sidebar while staying a normal synced playlist on your phone and other devices.
-- **Custom Album Cover Art Everywhere**
-  - Playing any track (including official Spotify songs) from a Custom Album displays your custom album's cover art in the bottom-left **Now Playing** bar, the right-side **Now Playing View**, **Next in queue**, **Queue**, and macOS Media Session—while automatically restoring normal covers for Autoplay and manually queued tracks.
-- **Explicit (`E`) Tags for Local Files**
-  - Right-click any playlist/album → **Mark explicit** to apply Spotify's native-matched `E` badge to every song inside it (in tracklists and Queue), with optional per-song overrides.
-- **Exact-Match Streaming Artist & Album Links**
-  - Automatically links local file artist and album text (e.g., `destroy lonely` → **Destroy Lonely**) using **strict case-insensitive exact matching**—zero fuzzy guessing, comma-safe for artists like `Tyler, The Creator`, and cached locally (cleared automatically with Spotify's native **Settings → Storage → Clear cache**).
-  - Works in playlists, Local Files, bottom-left Now Playing bar, right-side Now Playing View, and Queue.
-- **Rich Local File Artist Sidebar**
-  - Playing a local file whose artist exact-matches a Spotify artist populates the right-side **Now Playing View** with **`About the artist`** (photo, verified badge, monthly listeners, working Follow button, bio), **`On tour`**, and **`Merch`** cards.
-- **One-Click Album Creation from Local Files**
-  - Right-click any track on Spotify's **Local Files** page → **Create album** to create a playlist from all local tracks sharing that album tag and mark it as a Custom Album automatically—strictly inside Spotify, never touching files on disk.
+### Real Artist Profiles & Info for Local Files
+Local songs automatically connect to their real Spotify artist (and album) whenever the name matches:
+- Click artist names on local tracks anywhere — in playlists, Local Files, the player bar, Now Playing View, and Queue.
+- Playing a local file fills the right-side **Now Playing View** with **`About the artist`** (photo, monthly listeners, Follow button, bio), **`On tour`**, and **`Merch`**.
+
+### Explicit (`E`) Tags & Native Editing
+- Right-click any playlist or song to add or remove Spotify's native **`E`** badge (works in tracklists and Queue).
+- Open Spotify's normal **Edit details** popup on any Custom Album to set the **Artist** and optional **Year**.
+- Right-click any song on Spotify's **Local Files** page → **Create album** to automatically group every local track with that album name into a ready-to-play Custom Album.
+
+<img src="docs/screenshots/edit-details.png" alt="Edit Details Modal with Artist and Release Year" width="100%" />
 
 ---
 
-## Requirements
+## Install
 
-- [Spotify Desktop](https://www.spotify.com/download/)
-- [Spicetify CLI](https://spicetify.app/docs/getting-started) installed and applied
+### Before You Start
+You only need two things installed:
+1. **[Spotify Desktop](https://www.spotify.com/download/)** (the regular app — not the Microsoft Store version)
+2. **[Spicetify](https://spicetify.app/docs/getting-started)** (the free tool that lets Spotify run themes and add-ons)
 
-No Spotify Developer account, Client ID, or API keys are required—everything runs locally inside your official Spotify desktop client.
+No developer account, no API keys, and no extra setup required.
 
 ---
-
-## Quick Install (No Node.js Required)
 
 ### macOS & Linux
+Open **Terminal**, paste this line, and press **Enter**:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mraleko/local-files-plus/main/install.sh | sh
 ```
 
-### Windows (PowerShell)
+### Windows
+Open **PowerShell**, paste this line, and press **Enter**:
+
 ```powershell
 iwr -useb https://raw.githubusercontent.com/mraleko/local-files-plus/main/install.ps1 | iex
 ```
 
+Spotify will automatically restart with the **Library** grid button in the top bar.
+
+<details>
+<summary><strong>Updating or Uninstalling</strong></summary>
+
+- **To update:** Just run the exact same install command above — it downloads the latest release and restarts Spotify.
+- **To uninstall:** Run this in Terminal or PowerShell:
+  ```bash
+  spicetify config custom_apps local-files-plus-
+  spicetify apply
+  ```
+
+</details>
+
 ---
 
-## Install from Source
+## How to Use
+
+| Action | How |
+| --- | --- |
+| **Open full-page Library** | Click the **Library** grid icon in the top bar (use **← Library** inside any album/playlist to jump back). |
+| **Turn a playlist into an album** | Right-click any playlist → **Mark as album**. |
+| **Create an album from Local Files** | Open **Local Files**, right-click any song that has an album tag → **Create album**. |
+| **Set Album Artist & Year** | Open a Custom Album → `⋯` → **Edit details** → type the **Artist** and optional **Year** → **Save**. |
+| **Add Explicit (`E`) badges** | Right-click an entire album/playlist → **Mark explicit**, or right-click individual songs to toggle them. |
+
+---
+
+## FAQ
+
+**Does this modify or edit my audio files on disk?**  
+No. It never touches, moves, or edits any files on your computer.
+
+**Will this mess up my playlists on my phone or other devices?**  
+No. Custom Albums remain normal Spotify playlists on mobile and web — only your desktop Spotify displays them as albums.
+
+**Why didn't a local file link to an artist?**  
+Local Files + only links exact artist name matches (case-insensitive) so it never links the wrong artist by mistake. Make sure the artist name matches how it's spelled on Spotify.
+
+**Is this safe for my Spotify account?**  
+Yes. It's a purely visual Spicetify add-on — it does not block ads, bypass Premium, or download/rip audio.
+
+---
+
+<details>
+<summary><strong>For Developers (Build from Source)</strong></summary>
 
 ```bash
 git clone https://github.com/mraleko/local-files-plus.git
@@ -72,35 +132,18 @@ spicetify config custom_apps local-files-plus
 spicetify apply
 ```
 
-Because `manifest.json` bundles `extension.js` via `subfiles_extension`, enabling the `local-files-plus` Custom App automatically installs both the **Library Custom App** and the **background extension**.
-
----
-
-## Usage
-
-- **Library view:** Click the **Library** grid button in the top bar to open your full-page library.
-- **Playlists:** Right-click any playlist → **Mark as album** / **Unmark as album**, **Mark explicit** / **Remove explicit**.
-- **Album artist & year:** Open **Edit details** on any Custom Album to customize the **Artist** and optional **Year**.
-- **Tracks:** Right-click any track → **Mark explicit** / **Remove explicit**, or **Go to artist** / **Go to album** on local files.
-- **Local Files page:** Right-click any local track with an album tag → **Create album**.
-
----
-
-## Development
-
+Useful scripts:
 ```bash
-npm run typecheck   # Strict TypeScript check
-npm test            # Run exact-matching & storage unit tests
+npm run typecheck   # TypeScript check
+npm test            # Run unit tests
 npm run build       # Build dist/local-files-plus/
 npm run watch       # Rebuild on file changes
 ```
 
+</details>
+
 ---
 
-## Note on Spotify Terms & Safety
-
-**Local Files +** is a purely client-side UI/UX enhancement built for Spicetify. It **does not** modify files on disk, block ads, bypass Spotify Premium restrictions, intercept/rip audio streams, or ship embedded API credentials. All custom album flags and explicit tags are stored locally in `localStorage`.
-
-## License
-
-MIT
+<div align="center">
+  <sub>MIT License • Made for Spicetify</sub>
+</div>
