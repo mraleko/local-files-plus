@@ -241,29 +241,32 @@ const EXT_CSS = `
   border-color: rgba(255, 255, 255, 0.25);
 }
 
-/* Hide native playlist metadata row visually without collapsing its layout box
-   (prevents Spotify's JS ResizeObserver from measuring 0px and overlapping text when unmarked) */
-.lfp-ext-hidden-meta {
-  position: absolute !important;
-  visibility: hidden !important;
-  pointer-events: none !important;
-  opacity: 0 !important;
-  max-height: 0 !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  overflow: hidden !important;
+/* Keep native playlist metadata row in normal flow at 100% natural width & height so Spotify's
+   layout observers measure it identically to an unmarked playlist and never overlap text on unmark */
+.lfp-ext-meta-host {
+  position: relative !important;
 }
 
-/* Native-matching Album header metadata row: [Artist Avatar] Artist Name • 17 songs, 36 min 25 sec */
+.lfp-ext-hidden-meta {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Native-matching Album header metadata row overlaid cleanly in metaRow's exact bounding box */
 .lfp-ext-album-meta {
+  position: absolute;
+  left: 0;
+  right: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 8px;
+  min-height: 24px;
   font-size: 0.875rem;
   line-height: 1.4;
   color: rgba(255, 255, 255, 0.7);
+  z-index: 2;
 }
 
 .lfp-ext-album-meta-avatar {
@@ -1140,21 +1143,15 @@ function restoreNativePlaylistMetadata(headerRoot: HTMLElement): void {
   headerRoot
     .querySelectorAll<HTMLElement>('[data-lfp-album-meta="true"]')
     .forEach((el) => el.remove());
-  let restoredAny = false;
+  headerRoot
+    .querySelectorAll<HTMLElement>(".lfp-ext-meta-host")
+    .forEach((el) => el.classList.remove("lfp-ext-meta-host"));
   headerRoot
     .querySelectorAll<HTMLElement>('[data-lfp-native-meta-row="true"], .lfp-ext-hidden-meta')
     .forEach((el) => {
-      if (el.classList.contains("lfp-ext-hidden-meta")) {
-        restoredAny = true;
-      }
       el.classList.remove("lfp-ext-hidden-meta");
       delete el.dataset.lfpNativeMetaRow;
     });
-  if (restoredAny) {
-    requestAnimationFrame(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-  }
 }
 
 function isCompactTracklistMode(): boolean {
@@ -1780,6 +1777,7 @@ function enhancePlaylistHeader(playlistUri: string): void {
     metaRow.dataset.lfpNativeMetaRow = "true";
   }
 
+  metaRow.parentElement.classList.add("lfp-ext-meta-host");
   metaRow.classList.add("lfp-ext-hidden-meta");
 
   // Keep exact track count & total duration (with seconds) synced with the playlist
@@ -1840,17 +1838,10 @@ function enhancePlaylistHeader(playlistUri: string): void {
     if (el !== albumMetaEl) el.remove();
   });
 
-  if (albumMetaEl && albumMetaEl.dataset.lfpSig === renderSignature) {
-    return;
-  }
-
   if (!albumMetaEl) {
     albumMetaEl = document.createElement("div");
     albumMetaEl.className = "lfp-ext-album-meta";
     albumMetaEl.dataset.lfpAlbumMeta = "true";
-    if (metaRow.dataset.lfpMetaMarginTop) {
-      albumMetaEl.style.marginTop = metaRow.dataset.lfpMetaMarginTop;
-    }
     if (metaRow.dataset.lfpMetaFontSize) {
       albumMetaEl.style.fontSize = metaRow.dataset.lfpMetaFontSize;
     }
@@ -1858,6 +1849,17 @@ function enhancePlaylistHeader(playlistUri: string): void {
       albumMetaEl.style.fontFamily = metaRow.dataset.lfpMetaFontFamily;
     }
     metaRow.parentElement.insertBefore(albumMetaEl, metaRow.nextSibling);
+  }
+
+  // Keep overlay locked pixel-for-pixel onto metaRow's live bounding box (including on window resize)
+  albumMetaEl.style.top = `${metaRow.offsetTop}px`;
+  albumMetaEl.style.left = `${metaRow.offsetLeft}px`;
+  if (metaRow.offsetHeight > 0) {
+    albumMetaEl.style.minHeight = `${metaRow.offsetHeight}px`;
+  }
+
+  if (albumMetaEl.dataset.lfpSig === renderSignature) {
+    return;
   }
 
   albumMetaEl.dataset.lfpSig = renderSignature;
@@ -3350,6 +3352,8 @@ function enhanceEditDetailsModal(): void {
   store.subscribe(() => {
     scheduleEnhance();
   });
+
+  window.addEventListener("resize", scheduleEnhance);
 
   Spicetify.Player.addEventListener("songchange", () => {
     enhanceNowPlayingCover();
