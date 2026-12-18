@@ -8,7 +8,7 @@ A **Spicetify Custom App & Extension** that turns the native Spotify desktop cli
 ![Full-Page Library](docs/screenshots/library.png)
 
 ### Custom Album Page & Local File Artist Sidebar
-![Custom Album and Local File Now Playing View](docs/screenshots/custom-album.png)
+![Custom Album and Local File Now Playing View](docs/screenshots/custom-album-view.png)
 
 ### Native Edit Details (Artist + Release Year) & Queue
 ![Edit Details Modal and Queue](docs/screenshots/edit-details.png)
