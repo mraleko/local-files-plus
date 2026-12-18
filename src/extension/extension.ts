@@ -241,9 +241,17 @@ const EXT_CSS = `
   border-color: rgba(255, 255, 255, 0.25);
 }
 
-/* Hide native playlist metadata row on Custom Albums without detaching React nodes */
+/* Hide native playlist metadata row visually without collapsing its layout box
+   (prevents Spotify's JS ResizeObserver from measuring 0px and overlapping text when unmarked) */
 .lfp-ext-hidden-meta {
-  display: none !important;
+  position: absolute !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  max-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
 }
 
 /* Native-matching Album header metadata row: [Artist Avatar] Artist Name • 17 songs, 36 min 25 sec */
@@ -1132,12 +1140,21 @@ function restoreNativePlaylistMetadata(headerRoot: HTMLElement): void {
   headerRoot
     .querySelectorAll<HTMLElement>('[data-lfp-album-meta="true"]')
     .forEach((el) => el.remove());
+  let restoredAny = false;
   headerRoot
     .querySelectorAll<HTMLElement>('[data-lfp-native-meta-row="true"], .lfp-ext-hidden-meta')
     .forEach((el) => {
+      if (el.classList.contains("lfp-ext-hidden-meta")) {
+        restoredAny = true;
+      }
       el.classList.remove("lfp-ext-hidden-meta");
       delete el.dataset.lfpNativeMetaRow;
     });
+  if (restoredAny) {
+    requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+  }
 }
 
 function isCompactTracklistMode(): boolean {
@@ -2913,12 +2930,27 @@ function getActiveCustomAlbumCoverUrl(): string | null {
     return null;
   }
 
-  // Avoid overriding cover art for an unrelated song manually queued from outside the custom album
-  if (item?.provider === "queue" && item?.uri) {
-    const knownTracks = customAlbumTrackUris.get(contextPlaylistUri);
-    if (knownTracks && !knownTracks.has(item.uri)) {
-      return null;
-    }
+  // Never override cover art for Autoplay, Smart Shuffle recommendations, Radio, or unrelated queued tracks
+  const provider = String(item?.provider ?? "").toLowerCase();
+  const meta = item?.metadata ?? {};
+  const isAutoplayMeta =
+    meta.is_autoplay === "true" ||
+    meta.autoplay === "true" ||
+    meta["autoplay.is_autoplay"] === "true" ||
+    meta.is_queued === "true" ||
+    /^autoplay$/i.test(meta.context_description ?? "");
+
+  if (
+    isAutoplayMeta ||
+    (provider && provider !== "context" && provider !== "playlist")
+  ) {
+    return null;
+  }
+
+  // Verify the playing track actually belongs to this Custom Album (catches Autoplay even if provider is omitted)
+  const knownTracks = customAlbumTrackUris.get(contextPlaylistUri);
+  if (knownTracks && item?.uri && !knownTracks.has(item.uri)) {
+    return null;
   }
 
   const cached =
@@ -2926,7 +2958,7 @@ function getActiveCustomAlbumCoverUrl(): string | null {
     store.getAlbumConfig(contextPlaylistUri)?.cachedImageUrl ??
     "";
 
-  if (!cached && !inFlightCoverSync.has(contextPlaylistUri)) {
+  if ((!cached || !knownTracks) && !inFlightCoverSync.has(contextPlaylistUri)) {
     inFlightCoverSync.add(contextPlaylistUri);
     void syncPlaylistMetadata(contextPlaylistUri)
       .then(() => {
@@ -2935,7 +2967,7 @@ function getActiveCustomAlbumCoverUrl(): string | null {
       .finally(() => {
         inFlightCoverSync.delete(contextPlaylistUri);
       });
-    return null;
+    if (!cached) return null;
   }
 
   if (!cached) return null;
