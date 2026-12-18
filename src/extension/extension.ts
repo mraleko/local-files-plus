@@ -2110,8 +2110,12 @@ function findGridContainerForCell(
   return null;
 }
 
-function applyCollapsedDateAddedGrid(gridEl: HTMLElement, totalCols: number): void {
-  const key = String(totalCols);
+function applyCollapsedAlbumGrid(
+  gridEl: HTMLElement,
+  totalCols: number,
+  remainingCols: number
+): void {
+  const key = `${totalCols}:${remainingCols}`;
   if (gridEl.dataset.lfpDateGrid === key) return;
 
   if (!gridEl.dataset.lfpOrigFirstCol) {
@@ -2125,15 +2129,14 @@ function applyCollapsedDateAddedGrid(gridEl: HTMLElement, totalCols: number): vo
 
   const firstCol = gridEl.dataset.lfpOrigFirstCol || "16px";
   let template = "";
-  if (totalCols === 5) {
-    // #, Title, Album, [Date added hidden], Duration -> 4 visible columns
+  if (remainingCols === 3) {
+    // Native Spotify Album layout: #, Title, Duration
+    template = `[index] ${firstCol} [first] minmax(120px, 4fr) [last] minmax(120px, 1fr)`;
+  } else if (remainingCols === 4) {
+    // Compact view / collaborative: #, Title, Artist (or Added by), Duration
     template = `[index] ${firstCol} [first] minmax(120px, 6fr) [var1] minmax(120px, 4fr) [last] minmax(120px, 1fr)`;
-  } else if (totalCols === 6) {
-    // #, Title, Album, Added by, [Date added hidden], Duration -> 5 visible columns
+  } else if (remainingCols === 5) {
     template = `[index] ${firstCol} [first] minmax(120px, 6fr) [var1] minmax(120px, 4fr) [var2] minmax(120px, 3fr) [last] minmax(120px, 1fr)`;
-  } else if (totalCols === 4) {
-    // #, Title, [Date added hidden], Duration -> 3 visible columns
-    template = `[index] ${firstCol} [first] minmax(120px, 6fr) [last] minmax(120px, 1fr)`;
   }
 
   if (template) {
@@ -2143,12 +2146,12 @@ function applyCollapsedDateAddedGrid(gridEl: HTMLElement, totalCols: number): vo
 }
 
 /**
- * Hides the "Date added" column header and corresponding cell on every track row
- * for playlists marked as Custom Albums, collapsing the CSS Grid cleanly so
- * track durations stay right-aligned. Safely restores when unmarked or when Spotify
- * already hides "Date added" on narrow windows.
+ * Hides the "Album" and "Date added" column headers and corresponding cells on every
+ * track row for playlists marked as Custom Albums, collapsing the CSS Grid cleanly
+ * to Spotify's native Album layout (#, Title, Duration in List view; #, Title, Artist,
+ * Duration in Compact view). Safely restores when unmarked.
  */
-function enhanceDateAddedColumn(isCustomAlbum: boolean, rows: HTMLElement[]): void {
+function enhanceAlbumTracklistColumns(isCustomAlbum: boolean, rows: HTMLElement[]): void {
   const mainRoot =
     document.querySelector<HTMLElement>(".Root__main-view, #main-view, main") ?? document.body;
 
@@ -2161,78 +2164,95 @@ function enhanceDateAddedColumn(isCustomAlbum: boolean, rows: HTMLElement[]): vo
     mainRoot.querySelectorAll<HTMLElement>('[role="columnheader"], .main-trackList-columnHeader')
   );
 
-  let dateHeaderEl: HTMLElement | null = null;
-  let dateColIndex: string | null = null;
+  let headerGrid: HTMLElement | null = null;
+  const hiddenHeaderCells = new Set<HTMLElement>();
+  const hiddenColIndices = new Set<string>();
+  const hiddenPosIndices = new Set<number>();
 
   for (const ch of colHeaders) {
     const text = (ch.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (/^date added$/i.test(text)) {
-      dateHeaderEl = ch;
-      dateColIndex =
-        ch.getAttribute("aria-colindex") ??
-        ch.closest("[aria-colindex]")?.getAttribute("aria-colindex") ??
-        null;
-      break;
-    }
+    if (!/^(album|date added)$/i.test(text)) continue;
+
+    const info = findGridContainerForCell(ch, mainRoot);
+    if (!info) continue;
+
+    headerGrid = info.gridEl;
+    hiddenHeaderCells.add(info.directCell);
+
+    const posIdx = Array.from(info.gridEl.children).indexOf(info.directCell);
+    if (posIdx >= 0) hiddenPosIndices.add(posIdx);
+
+    const ariaCol =
+      ch.getAttribute("aria-colindex") ??
+      ch.closest("[aria-colindex]")?.getAttribute("aria-colindex") ??
+      (posIdx >= 0 ? String(posIdx + 1) : null);
+    if (ariaCol) hiddenColIndices.add(ariaCol);
   }
 
-  // If Spotify isn't rendering a "Date added" column (e.g. narrow window), restore untouched
-  if (!dateHeaderEl) {
+  if (!headerGrid || hiddenHeaderCells.size === 0) {
     clearDateAddedOverrides(mainRoot);
     return;
   }
 
-  const headerInfo = findGridContainerForCell(dateHeaderEl, mainRoot);
-  if (!headerInfo) return;
-
-  const { gridEl: headerGrid, directCell: headerCell } = headerInfo;
-  if (!dateColIndex) {
-    const idx = Array.from(headerGrid.children).indexOf(headerCell);
-    if (idx >= 0) dateColIndex = String(idx + 1);
-  }
-  if (!dateColIndex) return;
-
   const totalCols = headerGrid.children.length;
-  headerCell.dataset.lfpHideDateAdded = "true";
-  applyCollapsedDateAddedGrid(headerGrid, totalCols);
+  const remainingCols = Math.max(1, totalCols - hiddenHeaderCells.size);
 
-  const numericIndex = Number.parseInt(dateColIndex, 10);
+  for (const child of Array.from(headerGrid.children) as HTMLElement[]) {
+    if (hiddenHeaderCells.has(child)) {
+      child.dataset.lfpHideDateAdded = "true";
+    } else if (child.dataset.lfpHideDateAdded) {
+      delete child.dataset.lfpHideDateAdded;
+    }
+  }
+  applyCollapsedAlbumGrid(headerGrid, totalCols, remainingCols);
 
   for (const row of rows) {
-    let cell = row.querySelector<HTMLElement>(`[aria-colindex="${dateColIndex}"]`);
-    let rowInfo = cell ? findGridContainerForCell(cell, row) : null;
+    let rowGrid: HTMLElement | null = null;
+    const cellsToHide = new Set<HTMLElement>();
 
-    if (!rowInfo && Number.isFinite(numericIndex) && numericIndex > 0) {
-      const candidateGrid =
+    for (const colIdx of hiddenColIndices) {
+      const cell = row.querySelector<HTMLElement>(`[aria-colindex="${colIdx}"]`);
+      const info = cell ? findGridContainerForCell(cell, row) : null;
+      if (info) {
+        rowGrid = info.gridEl;
+        cellsToHide.add(info.directCell);
+      }
+    }
+
+    if (!rowGrid) {
+      rowGrid =
         (getComputedStyle(row).display.includes("grid") ? row : null) ??
         (row.firstElementChild instanceof HTMLElement &&
         getComputedStyle(row.firstElementChild).display.includes("grid")
           ? row.firstElementChild
           : null);
-      const positionalCell = candidateGrid?.children[numericIndex - 1] as HTMLElement | undefined;
-      if (candidateGrid && positionalCell) {
-        rowInfo = { gridEl: candidateGrid, directCell: positionalCell };
+    }
+
+    if (!rowGrid) continue;
+
+    if (cellsToHide.size === 0) {
+      for (const posIdx of hiddenPosIndices) {
+        const positionalCell = rowGrid.children[posIdx] as HTMLElement | undefined;
+        if (positionalCell) cellsToHide.add(positionalCell);
       }
     }
 
-    if (!rowInfo) continue;
-
-    // Clear stale flags on other cells in case virtualized columns shifted
-    for (const child of Array.from(rowInfo.gridEl.children) as HTMLElement[]) {
-      if (child !== rowInfo.directCell && child.dataset.lfpHideDateAdded) {
+    for (const child of Array.from(rowGrid.children) as HTMLElement[]) {
+      if (cellsToHide.has(child)) {
+        child.dataset.lfpHideDateAdded = "true";
+      } else if (child.dataset.lfpHideDateAdded) {
         delete child.dataset.lfpHideDateAdded;
       }
     }
 
-    rowInfo.directCell.dataset.lfpHideDateAdded = "true";
-    applyCollapsedDateAddedGrid(rowInfo.gridEl, totalCols);
+    applyCollapsedAlbumGrid(rowGrid, totalCols, remainingCols);
   }
 }
 
 /**
  * Enhances all currently rendered track rows on Playlist pages and Local Files pages:
  * 1. Marks numeric index spans in column 1 so regular playlists hide numbers cleanly.
- * 2. Hides per-track cover thumbnails and "Date added" inside Custom Albums.
+ * 2. Hides per-track cover thumbnails, "Album", and "Date added" columns inside Custom Albums.
  * 3. Injects Explicit (E) badges directly inline before the artist name.
  * 4. Turns exact-matching local file artist & album text into clickable Spotify links.
  */
@@ -2256,7 +2276,7 @@ function enhanceVisibleTrackRows(): void {
   const rows = getVisibleTrackRows();
 
   if (playlistUri) {
-    enhanceDateAddedColumn(isCustomAlbum, rows);
+    enhanceAlbumTracklistColumns(isCustomAlbum, rows);
   }
 
   for (const row of rows) {
@@ -2304,9 +2324,9 @@ function enhanceVisibleTrackRows(): void {
       void enhanceLocalArtistElement(artistEl);
     }
 
-    // Album column is aria-colindex="3"
+    // Album column is aria-colindex="3" (skip lookups when hidden on Custom Albums)
     const albumCell = row.querySelector<HTMLElement>('[aria-colindex="3"]');
-    if (albumCell && !albumCell.querySelector("a")) {
+    if (albumCell && !albumCell.closest('[data-lfp-hide-date-added="true"]') && !albumCell.querySelector("a")) {
       const albumSpan =
         albumCell.querySelector<HTMLElement>('[data-encore-id="text"], span') ?? albumCell;
       if (albumSpan && !albumSpan.querySelector("a") && !albumSpan.closest("a")) {
