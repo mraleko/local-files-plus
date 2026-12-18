@@ -140,6 +140,13 @@ declare namespace Spicetify {
   }
 
   const Platform: {
+    Session?: {
+      accessToken?: string;
+    };
+    AuthorizationAPI?: {
+      getState?: () => { token?: { accessToken?: string } } | Promise<{ token?: { accessToken?: string } }>;
+      _state?: { token?: { accessToken?: string } };
+    };
     History: {
       location: { pathname: string; search: string; hash: string; state?: any };
       push: (path: string | { pathname: string; state?: any }) => void;

@@ -83,7 +83,9 @@ export function AddCustomAlbumModal({ playlists, onClose }: AddCustomAlbumModalP
                   <button
                     className={`lfp-btn ${isAlbum ? "lfp-btn-primary" : ""}`}
                     style={{ padding: "6px 12px" }}
-                    onClick={() => store.toggleCustomAlbum(pl.uri)}
+                    onClick={() =>
+                      store.toggleCustomAlbum(pl.uri, { cachedName: pl.name })
+                    }
                   >
                     {isAlbum ? "Album ✓" : "Mark Album"}
                   </button>

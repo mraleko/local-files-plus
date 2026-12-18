@@ -7,7 +7,7 @@ import type {
 } from "./types";
 
 export const STATE_STORAGE_KEY = "local-files-plus:v1:state";
-export const LINK_CACHE_STORAGE_KEY = "local-files-plus:v1:link-cache";
+export const LINK_CACHE_STORAGE_KEY = "local-files-plus:v2:link-cache";
 export const STATE_CHANGE_EVENT = "lfp:state-changed";
 
 const HIT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -160,7 +160,9 @@ export class LocalFilesPlusStore {
 
   toggleCustomAlbum(
     playlistUri: string,
-    defaults?: Partial<Pick<CustomAlbumConfig, "customArtist" | "releaseYear">>
+    defaults?: Partial<
+      Pick<CustomAlbumConfig, "cachedName" | "derivedArtist" | "customArtist" | "releaseYear">
+    >
   ): boolean {
     const canonical = normalizePlaylistUri(playlistUri);
     if (!canonical) return false;
@@ -176,6 +178,8 @@ export class LocalFilesPlusStore {
         playlistUri: canonical,
         isAlbum: nextIsAlbum,
         isExplicit: existing?.isExplicit ?? false,
+        cachedName: existing?.cachedName ?? defaults?.cachedName,
+        derivedArtist: existing?.derivedArtist ?? defaults?.derivedArtist,
         customArtist: existing?.customArtist ?? defaults?.customArtist,
         releaseYear: existing?.releaseYear ?? defaults?.releaseYear,
         createdAt: existing?.createdAt ?? Date.now(),
@@ -201,6 +205,8 @@ export class LocalFilesPlusStore {
         playlistUri: canonical,
         isAlbum: existing?.isAlbum ?? false,
         isExplicit: nextExplicit,
+        cachedName: existing?.cachedName,
+        derivedArtist: existing?.derivedArtist,
         customArtist: existing?.customArtist,
         releaseYear: existing?.releaseYear,
         createdAt: existing?.createdAt ?? Date.now(),
@@ -290,6 +296,8 @@ export class LocalFilesPlusStore {
           playlistUri: canonical,
           isAlbum: Boolean(cfg.isAlbum),
           isExplicit: Boolean(cfg.isExplicit),
+          cachedName: typeof cfg.cachedName === "string" ? cfg.cachedName : undefined,
+          derivedArtist: typeof cfg.derivedArtist === "string" ? cfg.derivedArtist : undefined,
           customArtist: typeof cfg.customArtist === "string" ? cfg.customArtist : undefined,
           releaseYear: typeof cfg.releaseYear === "string" ? cfg.releaseYear : undefined,
           createdAt: typeof cfg.createdAt === "number" ? cfg.createdAt : Date.now(),

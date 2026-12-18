@@ -1,5 +1,5 @@
 export type LibrarySortOption = "recent" | "title" | "artist" | "year";
-export type LibraryFilterOption = "all" | "custom" | "spotify" | "explicit";
+export type LibraryFilterOption = "all" | "custom" | "spotify";
 
 export interface CustomAlbumConfig {
   /** Canonical playlist URI: spotify:playlist:<id> */
@@ -8,6 +8,10 @@ export interface CustomAlbumConfig {
   isAlbum: boolean;
   /** Whether every track in this playlist/album displays the Explicit (E) tag */
   isExplicit: boolean;
+  /** Cached playlist title (used for sidebar matching & display) */
+  cachedName?: string;
+  /** Auto-derived primary artist from tracks (e.g. "Playboi Carti") */
+  derivedArtist?: string;
   /** Optional album artist override for display & exact-match artist linking */
   customArtist?: string;
   /** Optional release year override (e.g. "2022") */

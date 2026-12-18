@@ -34,7 +34,7 @@ function releaseSlot(): void {
 
 async function runDeduplicated(
   cacheKey: string,
-  fetcher: () => Promise<ResolvedLink | null>
+  fetcher: () => Promise<{ ok: boolean; match: ResolvedLink | null }>
 ): Promise<ResolvedLink | null> {
   // 1. Check persistent localStorage cache
   const cached = store.getCachedLink(cacheKey);
@@ -51,9 +51,12 @@ async function runDeduplicated(
   const task = (async () => {
     await acquireSlot();
     try {
-      const result = await fetcher();
-      store.setCachedLink(cacheKey, result?.uri ?? null, result?.name ?? "");
-      return result;
+      const { ok, match } = await fetcher();
+      // Only cache the result if a Spotify search backend actually responded cleanly!
+      if (ok) {
+        store.setCachedLink(cacheKey, match?.uri ?? null, match?.name ?? "");
+      }
+      return match;
     } catch {
       return null;
     } finally {
@@ -76,9 +79,9 @@ export async function resolveArtistExact(artistName: string): Promise<ResolvedLi
 
   const cacheKey = `artist:${norm}`;
   return runDeduplicated(cacheKey, async () => {
-    const candidates = await searchArtistCandidates(artistName);
+    const { ok, candidates } = await searchArtistCandidates(artistName);
     const match = findExactArtistMatch(artistName, candidates);
-    return match ? { uri: match.uri, name: match.name } : null;
+    return { ok, match: match ? { uri: match.uri, name: match.name } : null };
   });
 }
 
@@ -131,8 +134,8 @@ export async function resolveAlbumExact(
   const cacheKey = `album:${normAlbum}::${normArtist}`;
 
   return runDeduplicated(cacheKey, async () => {
-    const candidates = await searchAlbumCandidates(albumName, artistName);
+    const { ok, candidates } = await searchAlbumCandidates(albumName, artistName);
     const match = findExactAlbumMatch(albumName, candidates, artistName);
-    return match ? { uri: match.uri, name: match.name } : null;
+    return { ok, match: match ? { uri: match.uri, name: match.name } : null };
   });
 }

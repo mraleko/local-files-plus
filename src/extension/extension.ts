@@ -1,32 +1,41 @@
-import { normalizePlaylistUri, parseLocalUri } from "../core/matching";
+import { normalizeExact, normalizePlaylistUri, parseLocalUri } from "../core/matching";
 import { resolveAlbumExact, resolveArtistSegments } from "../core/resolver";
 import {
+  derivePrimaryArtistFromTracks,
+  fetchPlaylistDetails,
   isLocalTrackUri,
   navigateToUri,
-  openCustomAlbumView,
   waitForSpicetify,
 } from "../core/spotifyApi";
 import { store } from "../core/storage";
+import type { CustomAlbumConfig } from "../core/types";
 
 const EXT_STYLE_ID = "lfp-ext-styles";
+const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
+
+// In-memory index of track URIs that belong to any playlist marked Explicit
+const explicitPlaylistTrackUris = new Set<string>();
+// Preserves original sidebar text nodes so unmarking an album restores "Playlist • Owner" cleanly
+const sidebarOriginalText = new WeakMap<Text, string>();
 
 const EXT_CSS = `
 .lfp-ext-explicit-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.62);
-  color: #121212;
-  font-size: 10px;
-  font-weight: 800;
-  line-height: 1;
-  margin-right: 6px;
-  vertical-align: middle;
-  user-select: none;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  width: 16px !important;
+  height: 16px !important;
+  border-radius: 2px !important;
+  background: rgba(255, 255, 255, 0.62) !important;
+  color: #121212 !important;
+  font-size: 10px !important;
+  font-weight: 800 !important;
+  line-height: 1 !important;
+  margin-right: 6px !important;
+  vertical-align: -1px !important;
+  user-select: none !important;
+  pointer-events: none !important;
 }
 
 .lfp-ext-link {
@@ -39,29 +48,34 @@ const EXT_CSS = `
   text-decoration: underline !important;
 }
 
-.lfp-ext-open-album-btn {
+.lfp-ext-multi-artist {
+  display: inline;
+}
+
+.lfp-ext-back-to-albums {
+  position: sticky;
+  top: 16px;
+  left: 24px;
+  z-index: 40;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  margin: 14px 0 -46px 24px;
+  padding: 7px 14px;
+  border: none;
   border-radius: 999px;
-  padding: 6px 14px;
-  font-size: 12px;
-  font-weight: 700;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(8px);
   color: var(--spice-text, #ffffff);
+  font-size: 13px;
+  font-weight: 700;
   cursor: pointer;
-  margin-left: 12px;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.15s ease, transform 0.12s ease;
 }
 
-.lfp-ext-open-album-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.5);
-}
-
-.lfp-ext-multi-artist {
-  display: inline;
+.lfp-ext-back-to-albums:hover {
+  background: rgba(0, 0, 0, 0.78);
+  transform: scale(1.03);
 }
 `;
 
@@ -73,19 +87,88 @@ function injectExtensionStyles(): void {
   document.head.appendChild(style);
 }
 
+function getCurrentPath(): string {
+  return Spicetify.Platform?.History?.location?.pathname ?? "";
+}
+
 function getCurrentPlaylistUriFromPath(): string | null {
-  const pathname = Spicetify.Platform?.History?.location?.pathname ?? "";
-  return normalizePlaylistUri(pathname);
+  return normalizePlaylistUri(getCurrentPath());
 }
 
 function isLocalFilesPage(): boolean {
-  const pathname = Spicetify.Platform?.History?.location?.pathname ?? "";
-  return pathname.startsWith("/collection/local-files");
+  return getCurrentPath().startsWith("/collection/local-files");
 }
 
+function isAlbumOrPlaylistPage(): boolean {
+  const path = getCurrentPath();
+  return path.startsWith("/album/") || path.startsWith("/playlist/");
+}
+
+/**
+ * Extracts visible text from an element while ignoring our injected `E` badges.
+ */
+function getCleanText(el: HTMLElement): string {
+  let text = "";
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      text += node.textContent ?? "";
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      const childEl = node as HTMLElement;
+      if (childEl.dataset.lfpExplicitBadge === "true") continue;
+      if (childEl.getAttribute("aria-label") === "Explicit") continue;
+      text += getCleanText(childEl);
+    }
+  }
+  return text.trim();
+}
+
+/**
+ * Populates cachedName, derivedArtist, and explicit track membership for a playlist.
+ */
+async function syncPlaylistMetadata(playlistUri: string): Promise<void> {
+  const canonical = normalizePlaylistUri(playlistUri);
+  if (!canonical) return;
+  const cfg = store.getAlbumConfig(canonical);
+  if (!cfg) return;
+
+  const details = await fetchPlaylistDetails(canonical);
+  if (!details) return;
+
+  if (cfg.isExplicit) {
+    for (const track of details.tracks) {
+      explicitPlaylistTrackUris.add(track.uri);
+    }
+  }
+
+  const derived = derivePrimaryArtistFromTracks(details.tracks, "");
+  const needsUpdate =
+    (details.name && cfg.cachedName !== details.name) ||
+    (derived && cfg.derivedArtist !== derived);
+
+  if (needsUpdate) {
+    store.updateCustomAlbum(canonical, {
+      cachedName: details.name || cfg.cachedName,
+      derivedArtist: derived || cfg.derivedArtist,
+    });
+  }
+}
+
+async function hydrateAllCustomAlbums(): Promise<void> {
+  const configs = Object.values(store.getState().albums);
+  for (const cfg of configs) {
+    if (cfg.isAlbum || cfg.isExplicit) {
+      await syncPlaylistMetadata(cfg.playlistUri);
+    }
+  }
+}
+
+/**
+ * Registers clean, top-level context menu items directly in Spotify's native right-click menu
+ * (no nested "Local Files +" sub-bar).
+ */
 function registerContextMenus(): void {
-  const isSinglePlaylist = (uris: string[]) =>
-    uris.length === 1 && normalizePlaylistUri(uris[0]) !== null;
+  const getSinglePlaylist = (uris: string[]) =>
+    uris.length === 1 ? normalizePlaylistUri(uris[0]) : null;
 
   const isSingleTrack = (uris: string[]) =>
     uris.length === 1 &&
@@ -94,74 +177,96 @@ function registerContextMenus(): void {
   const isSingleLocalTrack = (uris: string[]) =>
     uris.length === 1 && isLocalTrackUri(uris[0]);
 
-  // --- Playlist Submenu ---
-  const toggleAlbumItem = new Spicetify.ContextMenu.Item(
-    "Toggle Album Mode",
+  // --- Playlist: Mark / Unmark as album ---
+  new Spicetify.ContextMenu.Item(
+    "Mark as album",
     (uris) => {
-      const playlistUri = normalizePlaylistUri(uris[0]);
+      const playlistUri = getSinglePlaylist(uris);
       if (!playlistUri) return;
-      const nowAlbum = store.toggleCustomAlbum(playlistUri);
-      Spicetify.showNotification(
-        nowAlbum
-          ? "Marked as Album in Local Files +"
-          : "Removed from Custom Albums"
-      );
+      store.updateCustomAlbum(playlistUri, { isAlbum: true });
+      Spicetify.showNotification("Added to Albums");
+      void syncPlaylistMetadata(playlistUri);
     },
-    isSinglePlaylist
-  );
-
-  const toggleExplicitPlaylistItem = new Spicetify.ContextMenu.Item(
-    "Toggle Explicit (E) for All Songs",
     (uris) => {
-      const playlistUri = normalizePlaylistUri(uris[0]);
+      const playlistUri = getSinglePlaylist(uris);
+      return Boolean(playlistUri && !store.isCustomAlbum(playlistUri));
+    }
+  ).register();
+
+  new Spicetify.ContextMenu.Item(
+    "Unmark as album",
+    (uris) => {
+      const playlistUri = getSinglePlaylist(uris);
       if (!playlistUri) return;
-      const nowExplicit = store.togglePlaylistExplicit(playlistUri);
-      Spicetify.showNotification(
-        nowExplicit
-          ? "Marked all tracks in playlist Explicit (E)"
-          : "Removed playlist Explicit (E) mark"
-      );
+      store.updateCustomAlbum(playlistUri, { isAlbum: false });
+      Spicetify.showNotification("Removed from Albums");
     },
-    isSinglePlaylist
-  );
-
-  const openAlbumViewItem = new Spicetify.ContextMenu.Item(
-    "Open in Albums View",
     (uris) => {
-      const playlistUri = normalizePlaylistUri(uris[0]);
+      const playlistUri = getSinglePlaylist(uris);
+      return Boolean(playlistUri && store.isCustomAlbum(playlistUri));
+    }
+  ).register();
+
+  // --- Playlist: Mark / Remove explicit ---
+  new Spicetify.ContextMenu.Item(
+    "Mark explicit",
+    (uris) => {
+      const playlistUri = getSinglePlaylist(uris);
       if (!playlistUri) return;
-      if (!store.isCustomAlbum(playlistUri)) {
-        store.toggleCustomAlbum(playlistUri);
-      }
-      openCustomAlbumView(playlistUri);
+      store.updateCustomAlbum(playlistUri, { isExplicit: true });
+      Spicetify.showNotification("Marked all songs explicit");
+      void syncPlaylistMetadata(playlistUri);
     },
-    isSinglePlaylist
-  );
-
-  const playlistSubMenu = new Spicetify.ContextMenu.SubMenu(
-    "Local Files +",
-    [toggleAlbumItem, toggleExplicitPlaylistItem, openAlbumViewItem],
-    isSinglePlaylist
-  );
-  playlistSubMenu.register();
-
-  // --- Track Submenu ---
-  const toggleTrackExplicitItem = new Spicetify.ContextMenu.Item(
-    "Toggle Explicit (E) Tag",
     (uris) => {
-      const trackUri = uris[0];
-      const currentPlaylistUri = getCurrentPlaylistUriFromPath();
-      const currentlyExplicit = store.isTrackExplicit(trackUri, currentPlaylistUri, false);
-      const next = store.toggleTrackExplicit(trackUri, currentlyExplicit);
-      Spicetify.showNotification(
-        next ? "Added Explicit (E) tag to track" : "Removed Explicit (E) tag from track"
-      );
-    },
-    isSingleTrack
-  );
+      const playlistUri = getSinglePlaylist(uris);
+      return Boolean(playlistUri && !store.isPlaylistExplicit(playlistUri));
+    }
+  ).register();
 
-  const goToLocalArtistItem = new Spicetify.ContextMenu.Item(
-    "Go to Artist (Exact Match)",
+  new Spicetify.ContextMenu.Item(
+    "Remove explicit",
+    (uris) => {
+      const playlistUri = getSinglePlaylist(uris);
+      if (!playlistUri) return;
+      store.updateCustomAlbum(playlistUri, { isExplicit: false });
+      Spicetify.showNotification("Removed explicit tag");
+    },
+    (uris) => {
+      const playlistUri = getSinglePlaylist(uris);
+      return Boolean(playlistUri && store.isPlaylistExplicit(playlistUri));
+    }
+  ).register();
+
+  // --- Track: Mark / Remove explicit ---
+  new Spicetify.ContextMenu.Item(
+    "Mark explicit",
+    (uris) => {
+      store.toggleTrackExplicit(uris[0], false);
+      Spicetify.showNotification("Marked song explicit");
+    },
+    (uris) => {
+      if (!isSingleTrack(uris)) return false;
+      const plUri = getCurrentPlaylistUriFromPath();
+      return !store.isTrackExplicit(uris[0], plUri, false);
+    }
+  ).register();
+
+  new Spicetify.ContextMenu.Item(
+    "Remove explicit",
+    (uris) => {
+      store.toggleTrackExplicit(uris[0], true);
+      Spicetify.showNotification("Removed explicit tag");
+    },
+    (uris) => {
+      if (!isSingleTrack(uris)) return false;
+      const plUri = getCurrentPlaylistUriFromPath();
+      return store.isTrackExplicit(uris[0], plUri, false);
+    }
+  ).register();
+
+  // --- Local Track: Go to artist / Go to album (Exact Match) ---
+  new Spicetify.ContextMenu.Item(
+    "Go to artist",
     async (uris) => {
       const parsed = parseLocalUri(uris[0]);
       if (!parsed?.artist) {
@@ -173,14 +278,14 @@ function registerContextMenus(): void {
       if (matched?.uri) {
         navigateToUri(matched.uri);
       } else {
-        Spicetify.showNotification(`No exact Spotify artist match for "${parsed.artist}".`, true);
+        Spicetify.showNotification(`No exact artist match for "${parsed.artist}".`, true);
       }
     },
     isSingleLocalTrack
-  );
+  ).register();
 
-  const goToLocalAlbumItem = new Spicetify.ContextMenu.Item(
-    "Go to Album (Exact Match)",
+  new Spicetify.ContextMenu.Item(
+    "Go to album",
     async (uris) => {
       const parsed = parseLocalUri(uris[0]);
       if (!parsed?.album) {
@@ -191,23 +296,15 @@ function registerContextMenus(): void {
       if (match?.uri) {
         navigateToUri(match.uri);
       } else {
-        Spicetify.showNotification(`No exact Spotify album match for "${parsed.album}".`, true);
+        Spicetify.showNotification(`No exact album match for "${parsed.album}".`, true);
       }
     },
     isSingleLocalTrack
-  );
-
-  const trackSubMenu = new Spicetify.ContextMenu.SubMenu(
-    "Local Files +",
-    [toggleTrackExplicitItem, goToLocalArtistItem, goToLocalAlbumItem],
-    isSingleTrack
-  );
-  trackSubMenu.register();
+  ).register();
 }
 
 /**
- * Delegated click handler for all elements annotated with `data-lfp-uri`.
- * Avoids mutating React-managed DOM nodes whenever a single exact link matches.
+ * Delegated click handler for all exact-match links annotated with `data-lfp-uri`.
  */
 function setupDelegatedLinkClicks(): void {
   document.addEventListener(
@@ -229,53 +326,193 @@ function setupDelegatedLinkClicks(): void {
 }
 
 /**
- * Enhances the native Spotify playlist header when a playlist is marked as a Custom Album.
+ * Injects a clean "← Albums" back button on both regular Spotify album pages and
+ * custom album playlist pages when navigated from the Albums grid.
+ */
+function updateBackToAlbumsButton(): void {
+  const existing = document.querySelector<HTMLButtonElement>(".lfp-ext-back-to-albums");
+
+  let fromAlbums = false;
+  try {
+    fromAlbums = sessionStorage.getItem(FROM_ALBUMS_SESSION_KEY) === "1";
+  } catch {
+    fromAlbums = false;
+  }
+
+  if (!isAlbumOrPlaylistPage()) {
+    if (existing) existing.remove();
+    if (getCurrentPath() !== "/local-files-plus") {
+      try {
+        sessionStorage.removeItem(FROM_ALBUMS_SESSION_KEY);
+      } catch {
+        // Ignore
+      }
+    }
+    return;
+  }
+
+  if (!fromAlbums) {
+    if (existing) existing.remove();
+    return;
+  }
+
+  const host =
+    document.querySelector<HTMLElement>(
+      '[data-testid="album-page"], [data-testid="playlist-page"], .main-view-container__scroll-node-child main, .Root__main-view main'
+    );
+  if (!host) return;
+
+  if (existing && existing.parentElement === host) return;
+  if (existing) existing.remove();
+
+  const btn = document.createElement("button");
+  btn.className = "lfp-ext-back-to-albums";
+  btn.type = "button";
+  btn.textContent = "← Albums";
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      sessionStorage.removeItem(FROM_ALBUMS_SESSION_KEY);
+    } catch {
+      // Ignore
+    }
+    Spicetify.Platform.History.push("/local-files-plus");
+  });
+
+  host.insertBefore(btn, host.firstChild);
+}
+
+/**
+ * Updates the native Spotify playlist header to display "Album" when marked as an album.
  */
 function enhancePlaylistHeader(playlistUri: string): void {
   const settings = store.getState().settings;
   const isAlbum = settings.enableNativePlaylistEnhancements && store.isCustomAlbum(playlistUri);
-  const isExplicit =
-    settings.enableNativePlaylistEnhancements && store.isPlaylistExplicit(playlistUri);
 
-  // 1. Update entity type label ("Public Playlist" / "Private Playlist" -> "Album")
-  const typeCandidates = document.querySelectorAll<HTMLElement>(
-    '.main-entityHeader-subtitle, [data-testid="entityTitle"] ~ span, .main-entityHeader-headerText > span:first-child'
+  // Locate header entity type text ("Public Playlist" / "Private Playlist" / "Playlist")
+  const headerRoot = document.querySelector<HTMLElement>(
+    '[data-testid="playlist-page"], .main-entityHeader-container, .Root__main-view main'
   );
-  for (const el of typeCandidates) {
+  if (!headerRoot) return;
+
+  const candidates = headerRoot.querySelectorAll<HTMLElement>(
+    '.main-entityHeader-subtitle, .main-entityHeader-headerText span, [data-testid="entityTitle"] ~ span, section span'
+  );
+
+  for (const el of candidates) {
+    // Only touch leaf spans near the top header
+    if (el.children.length > 0) continue;
     const raw = (el.textContent ?? "").trim();
+
     if (isAlbum) {
-      if (
-        !el.dataset.lfpOrigType &&
-        /playlist/i.test(raw) &&
-        raw.length < 32
-      ) {
+      if (!el.dataset.lfpOrigType && /^(public |private )?playlist$/i.test(raw)) {
         el.dataset.lfpOrigType = raw;
-        el.textContent = isExplicit ? "Album • Explicit" : "Album";
+        el.textContent = "Album";
       } else if (el.dataset.lfpOrigType) {
-        el.textContent = isExplicit ? "Album • Explicit" : "Album";
+        el.textContent = "Album";
       }
     } else if (el.dataset.lfpOrigType) {
       el.textContent = el.dataset.lfpOrigType;
       delete el.dataset.lfpOrigType;
     }
   }
+}
 
-  // 2. Add/remove "Open in Albums" pill in action bar
-  const actionBar = document.querySelector<HTMLElement>(
-    '.main-actionBar-ActionBarRow, [data-testid="action-bar-row"]'
+/**
+ * Updates the Left Sidebar ("Your Library") so playlists marked as Custom Albums
+ * display "Album • <Artist>" instead of "Playlist • <Owner>" while preserving the pin icon.
+ */
+function enhanceLibrarySidebar(): void {
+  const sidebar = document.querySelector<HTMLElement>(
+    '#Desktop_LeftSidebar_Id, [aria-label="Your Library"], nav'
   );
-  const existingBtn = document.querySelector<HTMLButtonElement>(".lfp-ext-open-album-btn");
+  if (!sidebar) return;
 
-  if (isAlbum && actionBar) {
-    if (!existingBtn) {
-      const btn = document.createElement("button");
-      btn.className = "lfp-ext-open-album-btn";
-      btn.textContent = "Open Album View";
-      btn.addEventListener("click", () => openCustomAlbumView(playlistUri));
-      actionBar.appendChild(btn);
+  const allConfigs = Object.values(store.getState().albums);
+  const customById = new Map<string, CustomAlbumConfig>();
+  const customByName = new Map<string, CustomAlbumConfig>();
+
+  for (const cfg of allConfigs) {
+    if (!cfg.isAlbum) continue;
+    const id = cfg.playlistUri.split(":").pop();
+    if (id) customById.set(id, cfg);
+    if (cfg.cachedName) {
+      customByName.set(normalizeExact(cfg.cachedName), cfg);
     }
-  } else if (existingBtn) {
-    existingBtn.remove();
+  }
+
+  const rows = sidebar.querySelectorAll<HTMLElement>(
+    '[role="listitem"], [role="row"], li'
+  );
+
+  for (const row of rows) {
+    let matchedCfg: CustomAlbumConfig | null = null;
+
+    // Strategy A: Match by Spotify's listrow URI attributes (id / aria-labelledby)
+    const uriHolder = row.querySelector<HTMLElement>(
+      '[id*="spotify:playlist:"], [aria-labelledby*="spotify:playlist:"]'
+    );
+    const attrSource =
+      uriHolder?.id ||
+      uriHolder?.getAttribute("aria-labelledby") ||
+      row.getAttribute("aria-labelledby") ||
+      "";
+    const idMatch = attrSource.match(/spotify:playlist:([a-zA-Z0-9]+)/);
+    if (idMatch && customById.has(idMatch[1])) {
+      matchedCfg = customById.get(idMatch[1]) ?? null;
+    }
+
+    // Strategy B: Fallback match by title text inside the sidebar row
+    if (!matchedCfg && customByName.size > 0) {
+      const titleEl = row.querySelector<HTMLElement>(
+        '[id^="listrow-title-"], p, span[dir="auto"]'
+      );
+      const titleText = titleEl ? normalizeExact(titleEl.textContent ?? "") : "";
+      if (titleText && customByName.has(titleText)) {
+        matchedCfg = customByName.get(titleText) ?? null;
+      }
+    }
+
+    // Walk text nodes in the row to update or restore "Playlist" -> "Album" cleanly without touching SVG pin icons
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const current = node.nodeValue ?? "";
+      const orig = sidebarOriginalText.get(node);
+
+      if (matchedCfg) {
+        const artistLabel = matchedCfg.customArtist || matchedCfg.derivedArtist;
+        const base = orig ?? current;
+
+        if (/\bPlaylist\b/.test(base)) {
+          if (!orig) sidebarOriginalText.set(node, current);
+          let nextText = base.replace(/\bPlaylist\b/, "Album");
+          // If this text node includes "• Owner", replace Owner with derived artist
+          if (artistLabel && /\s*•\s*.+/.test(nextText)) {
+            nextText = nextText.replace(/(\s*•\s*).+$/, `$1${artistLabel}`);
+          }
+          if (node.nodeValue !== nextText) {
+            node.nodeValue = nextText;
+          }
+        } else if (
+          artistLabel &&
+          orig &&
+          node.parentElement?.closest('[id^="listrow-subtitle-"]')
+        ) {
+          // Restore/update owner text node if split across separate spans
+          if (node.nodeValue !== artistLabel) {
+            node.nodeValue = artistLabel;
+          }
+        }
+      } else if (orig !== undefined) {
+        // Restore original text if album mode was toggled OFF
+        if (node.nodeValue !== orig) {
+          node.nodeValue = orig;
+        }
+        sidebarOriginalText.delete(node);
+      }
+    }
   }
 }
 
@@ -283,7 +520,6 @@ function clearElementLinkAnnotation(el: HTMLElement): void {
   el.classList.remove("lfp-ext-link");
   el.removeAttribute("data-lfp-uri");
   el.removeAttribute("title");
-  // Remove any injected multi-artist sibling container
   const next = el.nextElementSibling as HTMLElement | null;
   if (next?.dataset.lfpMultiFor === "true") {
     next.remove();
@@ -300,10 +536,9 @@ async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
     return;
   }
 
-  const rawText = (el.textContent ?? "").trim();
+  const rawText = getCleanText(el);
   if (!rawText) return;
 
-  // Skip if already processed for the exact same text
   if (el.dataset.lfpArtistChecked === rawText) return;
   clearElementLinkAnnotation(el);
   el.dataset.lfpArtistChecked = rawText;
@@ -311,20 +546,19 @@ async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
   const segments = await resolveArtistSegments(rawText);
 
   // Verify the virtualized DOM row wasn't recycled while awaiting search
-  if ((el.textContent ?? "").trim() !== rawText || !el.isConnected) return;
+  if (getCleanText(el) !== rawText || !el.isConnected) return;
 
   const hasAnyMatch = segments.some((s) => Boolean(s.uri));
   if (!hasAnyMatch) return;
 
   if (segments.length === 1 && segments[0].uri) {
-    // Zero-DOM-mutation fast path: annotate the existing element directly!
     el.setAttribute("data-lfp-uri", segments[0].uri);
     el.setAttribute("title", `Go to artist: ${segments[0].text}`);
     el.classList.add("lfp-ext-link");
     return;
   }
 
-  // Multi-artist local tag: hide raw span and place sibling with individual exact links
+  // Multi-artist local tag
   const container = document.createElement("span");
   container.className = "lfp-ext-multi-artist";
   container.dataset.lfpMultiFor = "true";
@@ -361,7 +595,7 @@ async function enhanceLocalAlbumElement(
     return;
   }
 
-  const rawText = (el.textContent ?? "").trim();
+  const rawText = getCleanText(el);
   if (!rawText) return;
 
   const checkKey = `${rawText}::${artistContext ?? ""}`;
@@ -370,7 +604,7 @@ async function enhanceLocalAlbumElement(
   el.dataset.lfpAlbumChecked = checkKey;
 
   const match = await resolveAlbumExact(rawText, artistContext);
-  if ((el.textContent ?? "").trim() !== rawText || !el.isConnected) return;
+  if (getCleanText(el) !== rawText || !el.isConnected) return;
   if (!match?.uri) return;
 
   el.setAttribute("data-lfp-uri", match.uri);
@@ -379,8 +613,75 @@ async function enhanceLocalAlbumElement(
 }
 
 /**
+ * Structurally locates the artist subtitle element inside a `[data-testid="tracklist-row"]`
+ * by walking actual text nodes in column 2 — completely independent of Spotify's hashed CSS classes.
+ */
+function findRowArtistElement(row: HTMLElement): HTMLElement | null {
+  const legacy = row.querySelector<HTMLElement>(".main-trackList-rowSubTitle");
+  if (legacy) return legacy;
+
+  const col2 =
+    row.querySelector<HTMLElement>('[aria-colindex="2"]') ??
+    (row.children[1] as HTMLElement | undefined);
+  if (!col2) return null;
+
+  const walker = document.createTreeWalker(col2, NodeFilter.SHOW_TEXT);
+  const lineHosts: HTMLElement[] = [];
+  let textNode: Text | null;
+
+  while ((textNode = walker.nextNode() as Text | null)) {
+    const val = (textNode.nodeValue ?? "").trim();
+    if (!val || val === "E" || val === "Explicit" || val === ",") continue;
+
+    const parent = textNode.parentElement;
+    if (!parent) continue;
+    if (parent.closest('[data-lfp-explicit-badge="true"], [aria-label="Explicit"]')) continue;
+    if (parent.dataset.lfpMultiFor === "true") continue;
+
+    if (!lineHosts.some((h) => h === parent || h.contains(parent) || parent.contains(h))) {
+      lineHosts.push(parent);
+    }
+    if (lineHosts.length >= 2) break;
+  }
+
+  if (lineHosts.length < 2) return null;
+
+  const titleEl = lineHosts[0];
+  let artistEl = lineHosts[1];
+
+  // If the artist text node is inside an <a> (streaming artist), climb to its subtitle wrapper span
+  if (
+    artistEl.tagName === "A" &&
+    artistEl.parentElement &&
+    artistEl.parentElement !== col2 &&
+    !artistEl.parentElement.contains(titleEl)
+  ) {
+    artistEl = artistEl.parentElement;
+  }
+
+  return artistEl;
+}
+
+function setElementExplicitBadge(targetEl: HTMLElement, show: boolean): void {
+  const existing = targetEl.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]');
+  if (show) {
+    if (!existing) {
+      const badge = document.createElement("span");
+      badge.className = "lfp-ext-explicit-badge";
+      badge.dataset.lfpExplicitBadge = "true";
+      badge.setAttribute("aria-label", "Explicit");
+      badge.setAttribute("title", "Explicit");
+      badge.textContent = "E";
+      targetEl.insertBefore(badge, targetEl.firstChild);
+    }
+  } else if (existing) {
+    existing.remove();
+  }
+}
+
+/**
  * Enhances all currently rendered track rows on Playlist pages and Local Files pages:
- * 1. Injects Explicit (E) badges when the playlist is marked explicit.
+ * 1. Injects Explicit (E) badges directly inline before the artist name.
  * 2. Turns exact-matching local file artist & album text into clickable Spotify links.
  */
 function enhanceVisibleTrackRows(): void {
@@ -402,46 +703,28 @@ function enhanceVisibleTrackRows(): void {
   const rows = document.querySelectorAll<HTMLElement>('[data-testid="tracklist-row"]');
 
   for (const row of rows) {
-    // --- Locate artist subtitle element ---
-    const artistContainer =
-      row.querySelector<HTMLElement>('.main-trackList-rowSubTitle') ??
-      row.querySelector<HTMLElement>('[aria-colindex="2"] span[dir="auto"]:not([class*="rowTitle"])');
+    const artistEl = findRowArtistElement(row);
+    if (!artistEl) continue;
 
     // --- 1. Explicit (E) badge injection ---
-    const existingBadge = row.querySelector<HTMLElement>('[data-lfp-explicit-badge="true"]');
     const hasNativeExplicit = Boolean(
-      row.querySelector('[aria-label="Explicit"], .main-tag-container')
+      row.querySelector('[aria-label="Explicit"]:not([data-lfp-explicit-badge]), .main-tag-container')
     );
-
-    if (forceExplicit && !hasNativeExplicit) {
-      if (!existingBadge && artistContainer?.parentElement) {
-        const badge = document.createElement("span");
-        badge.className = "lfp-ext-explicit-badge";
-        badge.dataset.lfpExplicitBadge = "true";
-        badge.setAttribute("aria-label", "Explicit");
-        badge.setAttribute("title", "Explicit (Local Files +)");
-        badge.textContent = "E";
-        artistContainer.parentElement.insertBefore(badge, artistContainer);
-      }
-    } else if (existingBadge) {
-      existingBadge.remove();
-    }
+    setElementExplicitBadge(artistEl, forceExplicit && !hasNativeExplicit);
 
     // --- 2. Exact-match local file artist & album links ---
     if (!settings.enableLocalLinks) continue;
 
-    let rowArtistText = "";
-    if (artistContainer && !artistContainer.querySelector("a")) {
-      rowArtistText = (artistContainer.textContent ?? "").trim();
-      void enhanceLocalArtistElement(artistContainer);
-    } else if (artistContainer) {
-      rowArtistText = (artistContainer.textContent ?? "").trim();
+    const rowArtistText = getCleanText(artistEl);
+    if (!artistEl.querySelector("a")) {
+      void enhanceLocalArtistElement(artistEl);
     }
 
-    // Album column is typically aria-colindex="3"
+    // Album column is aria-colindex="3"
     const albumCell = row.querySelector<HTMLElement>('[aria-colindex="3"]');
     if (albumCell && !albumCell.querySelector("a")) {
-      const albumSpan = albumCell.querySelector<HTMLElement>("span") ?? albumCell;
+      const albumSpan =
+        albumCell.querySelector<HTMLElement>('[data-encore-id="text"], span') ?? albumCell;
       if (albumSpan && !albumSpan.querySelector("a")) {
         void enhanceLocalAlbumElement(albumSpan, rowArtistText);
       }
@@ -450,25 +733,73 @@ function enhanceVisibleTrackRows(): void {
 }
 
 /**
- * Enhances the bottom Now Playing bar when a local file is currently playing.
+ * Enhances the bottom-left Now Playing bar:
+ * 1. Shows the Explicit (E) badge if the currently playing track or its playlist is marked explicit.
+ * 2. Turns exact-matching local file artist text into clickable Spotify artist links.
  */
 function enhanceNowPlayingBar(): void {
   const settings = store.getState().settings;
-  if (!settings.enableLocalLinks) return;
-
-  const item = Spicetify.Player?.data?.item;
-  if (!item || !isLocalTrackUri(item.uri)) return;
+  const playerData = Spicetify.Player?.data;
+  const item = playerData?.item;
 
   const widget = document.querySelector<HTMLElement>(
-    '[data-testid="now-playing-widget"], .main-nowPlayingWidget-nowPlaying'
+    '[data-testid="now-playing-widget"], .main-nowPlayingWidget-nowPlaying, footer'
   );
   if (!widget) return;
 
-  const artistEl = widget.querySelector<HTMLElement>(
-    '[data-testid="context-item-info-subtitles"] span, .main-trackInfo-artists span'
+  // Locate the artist subtitle container structurally (with text-match fallback)
+  let subtitleContainer =
+    widget.querySelector<HTMLElement>('[data-testid="context-item-info-subtitles"]') ??
+    widget.querySelector<HTMLElement>(".main-trackInfo-artists");
+
+  if (!subtitleContainer && item?.artists?.length) {
+    const expectedFull = normalizeExact(
+      item.artists.map((a) => a.name ?? "").filter(Boolean).join(", ")
+    );
+    const expectedFirst = normalizeExact(item.artists[0]?.name ?? "");
+    const walker = document.createTreeWalker(widget, NodeFilter.SHOW_TEXT);
+    let tNode: Text | null;
+    while ((tNode = walker.nextNode() as Text | null)) {
+      const val = normalizeExact(tNode.nodeValue ?? "");
+      if (val && (val === expectedFull || val === expectedFirst)) {
+        subtitleContainer = tNode.parentElement;
+        break;
+      }
+    }
+  }
+
+  if (!subtitleContainer) return;
+
+  if (!item?.uri) {
+    setElementExplicitBadge(subtitleContainer, false);
+    return;
+  }
+
+  // 1. Explicit (E) badge check (per-track override OR active playlist explicit OR track belongs to an explicit playlist)
+  const contextUri = playerData?.context?.uri ?? null;
+  const isExplicitFromStore =
+    store.isTrackExplicit(item.uri, contextUri, false) ||
+    explicitPlaylistTrackUris.has(item.uri);
+  const hasNativeExplicit = Boolean(
+    widget.querySelector('[aria-label="Explicit"]:not([data-lfp-explicit-badge])')
   );
-  if (artistEl && !artistEl.querySelector("a")) {
-    void enhanceLocalArtistElement(artistEl);
+
+  setElementExplicitBadge(
+    subtitleContainer,
+    settings.enableNativePlaylistEnhancements && isExplicitFromStore && !hasNativeExplicit
+  );
+
+  // 2. Exact-match artist linking for local files in the bottom-left Now Playing bar
+  if (!settings.enableLocalLinks) return;
+  if (!isLocalTrackUri(item.uri)) return;
+
+  const artistSpan =
+    subtitleContainer.querySelector<HTMLElement>(
+      'span:not([data-lfp-explicit-badge="true"]), [data-encore-id="text"]'
+    ) ?? subtitleContainer;
+
+  if (artistSpan && !artistSpan.querySelector("a")) {
+    void enhanceLocalArtistElement(artistSpan);
   }
 }
 
@@ -489,14 +820,16 @@ function enhanceNowPlayingBar(): void {
     rafScheduled = true;
     requestAnimationFrame(() => {
       rafScheduled = false;
+      updateBackToAlbumsButton();
+      enhanceLibrarySidebar();
       enhanceVisibleTrackRows();
       enhanceNowPlayingBar();
     });
   };
 
-  // Re-run on route changes, store updates, player song changes, and virtualized DOM updates
   Spicetify.Platform.History.listen(() => {
-    setTimeout(scheduleEnhance, 120);
+    setTimeout(scheduleEnhance, 100);
+    setTimeout(scheduleEnhance, 400);
   });
 
   store.subscribe(() => {
@@ -504,15 +837,18 @@ function enhanceNowPlayingBar(): void {
   });
 
   Spicetify.Player.addEventListener("songchange", () => {
-    setTimeout(enhanceNowPlayingBar, 150);
+    setTimeout(enhanceNowPlayingBar, 120);
+    setTimeout(enhanceNowPlayingBar, 450);
   });
 
   const observer = new MutationObserver(() => {
     scheduleEnhance();
   });
 
-  const rootTarget = document.querySelector(".Root__main-view") ?? document.body;
-  observer.observe(rootTarget, { childList: true, subtree: true });
+  observer.observe(document.body, { childList: true, subtree: true });
+
+  // Hydrate cached names, derived artists, and explicit track URIs for all marked playlists
+  void hydrateAllCustomAlbums().then(() => scheduleEnhance());
 
   scheduleEnhance();
   console.log("[Local Files +] Extension active.");

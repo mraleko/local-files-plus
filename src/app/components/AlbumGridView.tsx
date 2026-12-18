@@ -1,8 +1,9 @@
 import {
+  derivePrimaryArtistFromTracks,
+  fetchPlaylistDetails,
   fetchSavedAlbums,
   fetchUserPlaylists,
   navigateToUri,
-  openCustomAlbumView,
   playContext,
   type PlaylistSummary,
 } from "../../core/spotifyApi";
@@ -16,6 +17,8 @@ import { ExactArtistLinks } from "./ExactArtistText";
 import { AddCustomAlbumModal, SettingsModal } from "./Modals";
 
 const React = Spicetify.React;
+
+export const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
 
 function PlayIcon({ size = 18 }: { size?: number }) {
   return (
@@ -58,6 +61,14 @@ export function AlbumGridView() {
   React.useEffect(() => store.subscribe(setState), []);
 
   React.useEffect(() => {
+    try {
+      sessionStorage.removeItem(FROM_ALBUMS_SESSION_KEY);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  React.useEffect(() => {
     let cancelled = false;
     setLoading(true);
 
@@ -76,6 +87,52 @@ export function AlbumGridView() {
     };
   }, []);
 
+  // Derive & cache primary artist + playlist title for custom albums so the grid and sidebar show the real artist
+  const customAlbumUrisKey = React.useMemo(
+    () =>
+      Object.values(state.albums)
+        .filter((c) => c.isAlbum)
+        .map((c) => c.playlistUri)
+        .sort()
+        .join(","),
+    [state.albums]
+  );
+
+  React.useEffect(() => {
+    if (!customAlbumUrisKey) return;
+    let cancelled = false;
+
+    const playlistByUri = new Map(playlists.map((p) => [p.uri, p]));
+    const uris = customAlbumUrisKey.split(",").filter(Boolean);
+
+    for (const uri of uris) {
+      const cfg = store.getAlbumConfig(uri);
+      if (!cfg) continue;
+
+      const summary = playlistByUri.get(uri);
+      if (summary && cfg.cachedName !== summary.name) {
+        store.updateCustomAlbum(uri, { cachedName: summary.name });
+      }
+
+      if (!cfg.derivedArtist) {
+        fetchPlaylistDetails(uri).then((details) => {
+          if (cancelled || !details) return;
+          const derived = derivePrimaryArtistFromTracks(details.tracks, "");
+          if (derived || details.name) {
+            store.updateCustomAlbum(uri, {
+              cachedName: details.name || cfg.cachedName,
+              derivedArtist: derived || cfg.derivedArtist,
+            });
+          }
+        });
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [customAlbumUrisKey, playlists]);
+
   // Combine saved Spotify albums + playlists marked as Custom Albums
   const allAlbums = React.useMemo<UnifiedAlbumCard[]>(() => {
     const playlistByUri = new Map(playlists.map((p) => [p.uri, p]));
@@ -89,8 +146,8 @@ export function AlbumGridView() {
       customCards.push({
         id,
         uri: cfg.playlistUri,
-        name: pl?.name ?? "Custom Album",
-        artistName: cfg.customArtist || pl?.ownerName || "Local Files",
+        name: pl?.name ?? cfg.cachedName ?? "Custom Album",
+        artistName: cfg.customArtist || cfg.derivedArtist || pl?.ownerName || "Local Files",
         artistUri: null,
         imageUrl: pl?.imageUrl ?? null,
         releaseYear: cfg.releaseYear ?? "",
@@ -110,7 +167,6 @@ export function AlbumGridView() {
     const filtered = allAlbums.filter((album) => {
       if (filter === "custom" && !album.isCustomAlbum) return false;
       if (filter === "spotify" && album.isCustomAlbum) return false;
-      if (filter === "explicit" && !album.isExplicit) return false;
       if (q) {
         return (
           album.name.toLowerCase().includes(q) ||
@@ -130,7 +186,6 @@ export function AlbumGridView() {
       if (sortBy === "year") {
         return (b.releaseYear || "0000").localeCompare(a.releaseYear || "0000");
       }
-      // "recent"
       return (b.addedAt || 0) - (a.addedAt || 0);
     });
   }, [allAlbums, filter, sortBy, searchQuery]);
@@ -143,6 +198,16 @@ export function AlbumGridView() {
   const handleSortChange = (nextSort: LibrarySortOption) => {
     setSortBy(nextSort);
     store.updateSettings({ defaultSort: nextSort });
+  };
+
+  const handleOpenAlbum = (album: UnifiedAlbumCard) => {
+    try {
+      sessionStorage.setItem(FROM_ALBUMS_SESSION_KEY, "1");
+    } catch {
+      // Ignore
+    }
+    // Always open the regular native Spotify screen (/album/<id> or /playlist/<id>)
+    navigateToUri(album.uri);
   };
 
   return (
@@ -176,7 +241,6 @@ export function AlbumGridView() {
               ["all", "All Albums"],
               ["custom", `Custom Albums (${customCount})`],
               ["spotify", "Spotify Albums"],
-              ["explicit", "Explicit"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -220,7 +284,7 @@ export function AlbumGridView() {
           <h3>No albums match your filter</h3>
           <p>
             Right-click any playlist in Spotify and choose{" "}
-            <strong>Local Files + → Mark as Album</strong>, or click{" "}
+            <strong>Mark as album</strong>, or click{" "}
             <strong>+ Mark Playlist as Album</strong> above.
           </p>
         </div>
@@ -230,13 +294,7 @@ export function AlbumGridView() {
             <div
               key={album.uri}
               className="lfp-album-card"
-              onClick={() => {
-                if (album.isCustomAlbum) {
-                  openCustomAlbumView(album.uri);
-                } else {
-                  navigateToUri(album.uri);
-                }
-              }}
+              onClick={() => handleOpenAlbum(album)}
             >
               <div className="lfp-cover-wrap">
                 {album.imageUrl ? (
@@ -268,11 +326,6 @@ export function AlbumGridView() {
                 <span className="lfp-card-title" title={album.name}>
                   {album.name}
                 </span>
-                {album.isExplicit && (
-                  <span className="lfp-explicit-badge" title="Explicit">
-                    E
-                  </span>
-                )}
               </div>
 
               <div className="lfp-card-subtitle">
