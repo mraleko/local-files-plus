@@ -25,26 +25,77 @@ const sidebarOriginalText = new WeakMap<Text, string>();
 // Tracks elements currently awaiting an async exact-match lookup so failed startup lookups can retry
 const inFlightArtistEls = new WeakSet<HTMLElement>();
 const inFlightAlbumEls = new WeakSet<HTMLElement>();
+// Cached native Spotify explicit badge style/SVG sampled at runtime for 1:1 visual parity
+let nativeExplicitSynced = false;
+let nativeExplicitSvgHtml: string | null = null;
 
 const EXT_CSS = `
+:root {
+  --lfp-e-bg: rgba(255, 255, 255, 0.14);
+  --lfp-e-color: var(--spice-text, #ffffff);
+  --lfp-e-width: 15px;
+  --lfp-e-height: 15px;
+  --lfp-e-radius: 2px;
+  --lfp-e-font-size: 9px;
+  --lfp-e-font-weight: 700;
+  --lfp-e-font-family: inherit;
+}
+
+.lfp-ext-badge-slot {
+  grid-area: badges !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  user-select: none !important;
+  pointer-events: none !important;
+}
+
 .lfp-ext-explicit-badge {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
   flex-shrink: 0 !important;
-  width: 16px !important;
-  height: 16px !important;
-  border-radius: 2px !important;
-  background: rgba(255, 255, 255, 0.62) !important;
-  color: #121212 !important;
-  font-size: 10px !important;
-  font-weight: 800 !important;
+  min-width: var(--lfp-e-width) !important;
+  width: var(--lfp-e-width) !important;
+  height: var(--lfp-e-height) !important;
+  border-radius: var(--lfp-e-radius) !important;
+  background-color: var(--lfp-e-bg) !important;
+  color: var(--lfp-e-color) !important;
+  font-family: var(--lfp-e-font-family) !important;
+  font-size: var(--lfp-e-font-size) !important;
+  font-weight: var(--lfp-e-font-weight) !important;
   line-height: 1 !important;
-  margin-right: 6px !important;
-  vertical-align: -1px !important;
   text-decoration: none !important;
   user-select: none !important;
   pointer-events: none !important;
+}
+
+.lfp-ext-explicit-badge--inline {
+  margin-right: 6px !important;
+}
+
+.lfp-ext-explicit-badge--svg {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  background: transparent !important;
+  color: var(--lfp-e-color) !important;
+  user-select: none !important;
+  pointer-events: none !important;
+}
+
+/* Prevent Chromium's -webkit-line-clamp: 1 from collapsing artist text to "..." when badge is inline */
+.lfp-ext-artist-with-badge {
+  display: inline-flex !important;
+  align-items: center !important;
+  -webkit-line-clamp: unset !important;
+  -webkit-box-orient: initial !important;
+  max-width: 100% !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
 }
 
 .lfp-ext-link {
@@ -730,18 +781,223 @@ function getRowItemUri(row: HTMLElement): string | null {
 }
 
 function hasNativeExplicitBadge(row: HTMLElement): boolean {
-  if (row.querySelector('[aria-label="Explicit"]:not([data-lfp-explicit-badge])')) {
-    return true;
+  const ariaMatches = row.querySelectorAll<HTMLElement>('[aria-label="Explicit"]');
+  for (const el of ariaMatches) {
+    if (!el.closest('[data-lfp-explicit-badge="true"]')) {
+      return true;
+    }
   }
   const tags = row.querySelectorAll<HTMLElement>('.main-tag-container, [title="Explicit"]');
   for (const tag of tags) {
-    if (tag.dataset.lfpExplicitBadge === "true") continue;
+    if (tag.closest('[data-lfp-explicit-badge="true"]')) continue;
     const text = (tag.textContent ?? "").trim();
     if (text === "E" || text === "Explicit") {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * Samples the computed look (or SVG icon) of any native Spotify Explicit badge
+ * visible in the DOM so injected badges match Spotify's current theme & design 1:1.
+ */
+function syncNativeExplicitBadgeStyle(): void {
+  if (nativeExplicitSynced) return;
+
+  const candidates = document.querySelectorAll<HTMLElement>(
+    '[aria-label="Explicit"], [title="Explicit"], .main-tag-container'
+  );
+
+  for (const el of candidates) {
+    if (el.closest('[data-lfp-explicit-badge="true"]')) continue;
+
+    const text = (el.textContent ?? "").trim();
+    const isExplicitLabel =
+      el.getAttribute("aria-label") === "Explicit" ||
+      el.getAttribute("title") === "Explicit" ||
+      text === "E" ||
+      text === "Explicit";
+    if (!isExplicitLabel) continue;
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 10 || rect.width > 26 || rect.height < 10 || rect.height > 26) continue;
+
+    // Case 1: Native badge is an SVG icon
+    const svg = el.tagName.toLowerCase() === "svg" ? el : el.querySelector<SVGElement>("svg");
+    if (svg) {
+      const svgRect = svg.getBoundingClientRect();
+      if (svgRect.width >= 10 && svgRect.width <= 24 && svgRect.height >= 10 && svgRect.height <= 24) {
+        const svgColor = getComputedStyle(svg).color || getComputedStyle(el).color;
+        if (svgColor) {
+          document.documentElement.style.setProperty("--lfp-e-color", svgColor);
+        }
+        nativeExplicitSvgHtml = svg.outerHTML;
+        nativeExplicitSynced = true;
+        // Upgrade any already-injected badges on screen to the exact native SVG
+        document.querySelectorAll<HTMLElement>(".lfp-ext-explicit-badge").forEach((b) => {
+          b.classList.add("lfp-ext-explicit-badge--svg");
+          b.innerHTML = nativeExplicitSvgHtml!;
+        });
+        return;
+      }
+    }
+
+    // Case 2: Native badge is a styled HTML span ("E")
+    let styledEl: HTMLElement | null = el;
+    let cs = getComputedStyle(styledEl);
+    if (cs.backgroundColor === "rgba(0, 0, 0, 0)" || cs.backgroundColor === "transparent") {
+      const inner = el.querySelector<HTMLElement>("span, div");
+      if (inner) {
+        const innerCs = getComputedStyle(inner);
+        if (innerCs.backgroundColor !== "rgba(0, 0, 0, 0)" && innerCs.backgroundColor !== "transparent") {
+          styledEl = inner;
+          cs = innerCs;
+        }
+      }
+    }
+
+    if (cs.backgroundColor && cs.backgroundColor !== "rgba(0, 0, 0, 0)" && cs.backgroundColor !== "transparent") {
+      const rootStyle = document.documentElement.style;
+      const boxRect = styledEl.getBoundingClientRect();
+      rootStyle.setProperty("--lfp-e-bg", cs.backgroundColor);
+      rootStyle.setProperty("--lfp-e-color", cs.color);
+      rootStyle.setProperty("--lfp-e-width", `${Math.round(boxRect.width)}px`);
+      rootStyle.setProperty("--lfp-e-height", `${Math.round(boxRect.height)}px`);
+      rootStyle.setProperty("--lfp-e-radius", cs.borderRadius || "2px");
+      rootStyle.setProperty("--lfp-e-font-size", cs.fontSize || "9px");
+      rootStyle.setProperty("--lfp-e-font-weight", cs.fontWeight || "700");
+      if (cs.fontFamily) {
+        rootStyle.setProperty("--lfp-e-font-family", cs.fontFamily);
+      }
+      nativeExplicitSynced = true;
+      return;
+    }
+  }
+}
+
+function createExplicitBadgeElement(inlineMode: boolean): HTMLElement {
+  const badge = document.createElement("span");
+  badge.dataset.lfpExplicitBadge = "true";
+  badge.setAttribute("aria-label", "Explicit");
+  badge.setAttribute("title", "Explicit");
+
+  if (nativeExplicitSvgHtml) {
+    badge.className = inlineMode
+      ? "lfp-ext-explicit-badge lfp-ext-explicit-badge--svg lfp-ext-explicit-badge--inline"
+      : "lfp-ext-explicit-badge lfp-ext-explicit-badge--svg";
+    badge.innerHTML = nativeExplicitSvgHtml;
+  } else {
+    badge.className = inlineMode
+      ? "lfp-ext-explicit-badge lfp-ext-explicit-badge--inline"
+      : "lfp-ext-explicit-badge";
+    badge.textContent = "E";
+  }
+
+  return badge;
+}
+
+/**
+ * Finds Spotify's native `grid-template-areas: "title title" "badges subtitle"`
+ * container inside column 2 if present, along with the direct child holding `artistEl`.
+ */
+function findBadgesGridContainer(
+  row: HTMLElement,
+  artistEl: HTMLElement
+): { grid: HTMLElement; artistChild: HTMLElement } | null {
+  const col2 = row.querySelector<HTMLElement>('[aria-colindex="2"]');
+  let child: HTMLElement | null = artistEl;
+  let parent = artistEl.parentElement;
+
+  while (parent && parent !== col2 && parent !== row) {
+    const cs = getComputedStyle(parent);
+    if (
+      (cs.display === "grid" || cs.display === "inline-grid") &&
+      cs.gridTemplateAreas &&
+      cs.gridTemplateAreas.includes("badges")
+    ) {
+      return { grid: parent, artistChild: child };
+    }
+    child = parent;
+    parent = parent.parentElement;
+  }
+
+  return null;
+}
+
+function clearRowExplicitBadges(scope: HTMLElement): void {
+  scope
+    .querySelectorAll<HTMLElement>('[data-lfp-explicit-badge="true"]')
+    .forEach((el) => el.remove());
+  scope
+    .querySelectorAll<HTMLElement>(".lfp-ext-artist-with-badge")
+    .forEach((el) => el.classList.remove("lfp-ext-artist-with-badge"));
+}
+
+/**
+ * Places an Explicit (E) badge in a tracklist row cleanly without truncating the artist text:
+ * 1. Prefers Spotify's native `grid-area: badges` slot (1:1 alignment with native Spotify songs).
+ * 2. Falls back to inline flex placement while lifting Chromium's `-webkit-line-clamp: 1`
+ *    so the artist name never collapses to "...".
+ */
+function setRowExplicitBadge(
+  row: HTMLElement,
+  artistEl: HTMLElement,
+  show: boolean
+): void {
+  const col2 = row.querySelector<HTMLElement>('[aria-colindex="2"]') ?? row;
+
+  if (!show) {
+    clearRowExplicitBadges(col2);
+    return;
+  }
+
+  const gridInfo = findBadgesGridContainer(row, artistEl);
+  if (gridInfo) {
+    const { grid, artistChild } = gridInfo;
+    // Remove any legacy inline badge left inside artistEl
+    artistEl
+      .querySelectorAll<HTMLElement>('[data-lfp-explicit-badge="true"]')
+      .forEach((el) => el.remove());
+    col2
+      .querySelectorAll<HTMLElement>(".lfp-ext-artist-with-badge")
+      .forEach((el) => el.classList.remove("lfp-ext-artist-with-badge"));
+
+    const existingSlot = grid.querySelector<HTMLElement>(':scope > .lfp-ext-badge-slot[data-lfp-explicit-badge="true"]');
+    if (!existingSlot) {
+      const slot = document.createElement("span");
+      slot.className = "lfp-ext-badge-slot";
+      slot.dataset.lfpExplicitBadge = "true";
+      slot.appendChild(createExplicitBadgeElement(false));
+      grid.insertBefore(slot, artistChild);
+    }
+    return;
+  }
+
+  // Fallback for non-grid layouts: lift -webkit-line-clamp on the artist wrapper so it never truncates to "..."
+  const multiSibling = artistEl.nextElementSibling as HTMLElement | null;
+  const hostEl = multiSibling?.dataset.lfpMultiFor === "true" ? multiSibling : artistEl;
+
+  // Lift -webkit-line-clamp on hostEl and any single-line-ellipsis wrapper that does NOT also hold the title
+  let clampTarget: HTMLElement | null = hostEl;
+  while (clampTarget && clampTarget !== col2) {
+    const cs = getComputedStyle(clampTarget);
+    if (
+      clampTarget.classList.contains("standalone-ellipsis-one-line") ||
+      (cs.webkitLineClamp && cs.webkitLineClamp !== "none")
+    ) {
+      clampTarget.classList.add("lfp-ext-artist-with-badge");
+    }
+    const nextParent: HTMLElement | null = clampTarget.parentElement;
+    if (!nextParent || nextParent === col2 || nextParent.children.length > 1) break;
+    clampTarget = nextParent;
+  }
+  hostEl.classList.add("lfp-ext-artist-with-badge");
+
+  const existingInline = hostEl.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]');
+  if (!existingInline) {
+    hostEl.insertBefore(createExplicitBadgeElement(true), hostEl.firstChild);
+  }
 }
 
 /**
@@ -800,24 +1056,22 @@ function setElementExplicitBadge(targetEl: HTMLElement, show: boolean): void {
   const multiSibling = targetEl.nextElementSibling as HTMLElement | null;
   const hostEl = multiSibling?.dataset.lfpMultiFor === "true" ? multiSibling : targetEl;
 
-  // Clean up any stale badge left on the non-host sibling
   if (hostEl !== targetEl) {
     targetEl.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]')?.remove();
+    targetEl.classList.remove("lfp-ext-artist-with-badge");
   }
 
   const existing = hostEl.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]');
   if (show) {
+    hostEl.classList.add("lfp-ext-artist-with-badge");
     if (!existing) {
-      const badge = document.createElement("span");
-      badge.className = "lfp-ext-explicit-badge";
-      badge.dataset.lfpExplicitBadge = "true";
-      badge.setAttribute("aria-label", "Explicit");
-      badge.setAttribute("title", "Explicit");
-      badge.textContent = "E";
-      hostEl.insertBefore(badge, hostEl.firstChild);
+      hostEl.insertBefore(createExplicitBadgeElement(true), hostEl.firstChild);
     }
-  } else if (existing) {
-    existing.remove();
+  } else {
+    hostEl.classList.remove("lfp-ext-artist-with-badge");
+    if (existing) {
+      existing.remove();
+    }
   }
 }
 
@@ -849,6 +1103,9 @@ function enhanceVisibleTrackRows(): void {
   if (playlistUri) {
     enhancePlaylistHeader(playlistUri);
   }
+
+  // Sample native Spotify Explicit badge styles whenever one is rendered on screen
+  syncNativeExplicitBadgeStyle();
 
   const forceExplicit =
     Boolean(playlistUri) &&
@@ -891,7 +1148,7 @@ function enhanceVisibleTrackRows(): void {
         : forceExplicit);
 
     const hasNativeExplicit = hasNativeExplicitBadge(row);
-    setElementExplicitBadge(artistEl, shouldBeExplicit && !hasNativeExplicit);
+    setRowExplicitBadge(row, artistEl, shouldBeExplicit && !hasNativeExplicit);
 
     // --- 2. Exact-match local file artist & album links ---
     if (!settings.enableLocalLinks) continue;
