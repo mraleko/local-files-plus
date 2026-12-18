@@ -24,6 +24,8 @@ import type { ArtistSegment, CustomAlbumConfig } from "../core/types";
 
 const EXT_STYLE_ID = "lfp-ext-styles";
 const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
+const NAV_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>`;
+const NAV_ACTIVE_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><rect x="2.5" y="2.5" width="8.5" height="8.5" rx="1.8"/><rect x="13" y="2.5" width="8.5" height="8.5" rx="1.8"/><rect x="2.5" y="13" width="8.5" height="8.5" rx="1.8"/><rect x="13" y="13" width="8.5" height="8.5" rx="1.8"/></svg>`;
 
 // In-memory index of track URIs that belong to any playlist marked Explicit
 const explicitPlaylistTrackUris = new Set<string>();
@@ -292,6 +294,73 @@ body.lfp-custom-album-page main [role="grid"] [role="row"] [aria-colindex="2"] i
 body.lfp-custom-album-page .lfp-ext-view-as-first {
   border-top: none !important;
   margin-top: 0 !important;
+}
+
+/* Global top nav Library button positioned to the left of Home */
+[data-lfp-orig-nav="true"] {
+  display: none !important;
+}
+
+.lfp-ext-nav-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background-color: var(--background-elevated-base, #1f1f1f);
+  color: var(--text-subdued, #b3b3b3);
+  cursor: pointer;
+  transition: transform 0.12s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.lfp-ext-nav-btn:hover {
+  transform: scale(1.04);
+  color: var(--text-base, #ffffff);
+  background-color: var(--background-elevated-highlight, #2a2a2a);
+}
+
+.lfp-ext-nav-btn:active {
+  transform: scale(0.98);
+}
+
+.lfp-ext-nav-btn--active {
+  color: var(--text-base, #ffffff);
+}
+
+.lfp-ext-nav-btn svg {
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+}
+
+.lfp-ext-nav-btn[data-lfp-css-tooltip]::after {
+  content: attr(data-lfp-css-tooltip);
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 9px;
+  border-radius: 4px;
+  background: var(--background-elevated-highlight, #282828);
+  color: var(--text-base, #ffffff);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 9999;
+}
+
+.lfp-ext-nav-btn[data-lfp-css-tooltip]:hover::after {
+  opacity: 1;
 }
 `;
 
@@ -570,6 +639,120 @@ function setupDelegatedLinkClicks(): void {
     },
     true
   );
+}
+
+/**
+ * Moves the Library custom app button to the left of Spotify's Home button in the
+ * global top nav bar (hiding Spicetify's default left-side button without detaching
+ * React nodes) and ensures its hover tooltip says "Library".
+ */
+function enhanceGlobalNavLibraryButton(): void {
+  const navBar =
+    document.querySelector<HTMLElement>("#global-nav-bar, .Root__globalNav") ?? document.body;
+
+  const homeBtn = navBar.querySelector<HTMLElement>('[data-testid="home-button"]');
+  if (!homeBtn || !homeBtn.parentElement) return;
+
+  // Hide Spicetify's default custom-app nav button for this app without detaching React nodes
+  const customNavCandidates = navBar.querySelectorAll<HTMLElement>(
+    '.custom-navlinks-scrollable_container .custom-navlink, .custom-navlinks-scrollable_container button, .custom-navlinks-scrollable_container a, .main-globalNav-historyButtonsContainer button, .main-globalNav-historyButtonsContainer a, a[href="/local-files-plus"]'
+  );
+  for (const el of customNavCandidates) {
+    if (el.dataset.lfpNavBtn === "true" || el.closest('[data-lfp-nav-btn="true"]')) continue;
+    const aria = (el.getAttribute("aria-label") ?? "").trim();
+    const href = (el.getAttribute("href") ?? "").trim();
+    const hasOurSvg = Boolean(
+      el.querySelector('rect[width="7.5"][height="7.5"], rect[width="8.5"][height="8.5"]')
+    );
+    const isOurAppNav =
+      href === "/local-files-plus" ||
+      /^(library|local files \+)$/i.test(aria) ||
+      hasOurSvg;
+
+    if (isOurAppNav) {
+      const container = el.closest<HTMLElement>(".custom-navlink") ?? el;
+      container.dataset.lfpOrigNav = "true";
+    }
+  }
+
+  // Locate the insertion anchor right to the left of the Home button in the horizontal flex bar
+  let insertAnchor: HTMLElement = homeBtn;
+  while (
+    insertAnchor.parentElement &&
+    insertAnchor.parentElement !== navBar &&
+    insertAnchor.parentElement.children.length === 1
+  ) {
+    insertAnchor = insertAnchor.parentElement;
+  }
+  const host = insertAnchor.parentElement;
+  if (!host) return;
+
+  const isActive = getCurrentPath().startsWith("/local-files-plus");
+  let btn = host.querySelector<HTMLButtonElement>(':scope > [data-lfp-nav-btn="true"]');
+
+  // Remove any misplaced duplicate buttons
+  document.querySelectorAll<HTMLElement>('[data-lfp-nav-btn="true"]').forEach((el) => {
+    if (el !== btn) el.remove();
+  });
+
+  if (!btn) {
+    btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "lfp-ext-nav-btn";
+    btn.dataset.lfpNavBtn = "true";
+    btn.setAttribute("aria-label", "Library");
+
+    // Match Home button's exact dimensions, background, and spacing
+    const homeCs = getComputedStyle(homeBtn);
+    if (homeCs.width && homeCs.width !== "auto") btn.style.width = homeCs.width;
+    if (homeCs.height && homeCs.height !== "auto") btn.style.height = homeCs.height;
+    if (homeCs.borderRadius) btn.style.borderRadius = homeCs.borderRadius;
+
+    const hostCs = getComputedStyle(host);
+    const hostGap = Number.parseFloat(hostCs.columnGap || hostCs.gap || "0");
+    if (!Number.isFinite(hostGap) || hostGap < 4) {
+      const homeMarginRight = Number.parseFloat(homeCs.marginRight || "0");
+      btn.style.marginRight =
+        Number.isFinite(homeMarginRight) && homeMarginRight >= 4
+          ? `${Math.round(homeMarginRight)}px`
+          : "8px";
+    }
+
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!getCurrentPath().startsWith("/local-files-plus")) {
+        Spicetify.Platform.History.push("/local-files-plus");
+      }
+    });
+
+    host.insertBefore(btn, insertAnchor);
+
+    // Attach Spotify's native Tippy tooltip ("Library"), falling back to a matching CSS tooltip
+    if (typeof Spicetify.Tippy === "function") {
+      try {
+        Spicetify.Tippy(btn, {
+          ...(Spicetify.TippyProps ?? {}),
+          content: "Library",
+          placement: "bottom",
+        });
+      } catch {
+        btn.dataset.lfpCssTooltip = "Library";
+      }
+    } else {
+      btn.dataset.lfpCssTooltip = "Library";
+    }
+  } else if (btn.nextElementSibling !== insertAnchor) {
+    host.insertBefore(btn, insertAnchor);
+  }
+
+  const nextState = isActive ? "active" : "inactive";
+  if (btn.dataset.lfpNavState !== nextState) {
+    btn.dataset.lfpNavState = nextState;
+    btn.classList.toggle("lfp-ext-nav-btn--active", isActive);
+    btn.setAttribute("aria-current", isActive ? "page" : "false");
+    btn.innerHTML = isActive ? NAV_ACTIVE_ICON_SVG : NAV_ICON_SVG;
+  }
 }
 
 /**
@@ -2604,6 +2787,7 @@ function enhanceEditDetailsModal(): void {
     rafScheduled = true;
     requestAnimationFrame(() => {
       rafScheduled = false;
+      enhanceGlobalNavLibraryButton();
       updateBackToAlbumsButton();
       enhanceLibrarySidebar();
       enhanceVisibleTrackRows();

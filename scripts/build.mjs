@@ -15,7 +15,7 @@ const ACTIVE_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24
 function writeManifest() {
   fs.mkdirSync(outDir, { recursive: true });
   const manifest = {
-    name: "Local Files +",
+    name: "Library",
     icon: ICON_SVG,
     "active-icon": ACTIVE_ICON_SVG,
     subfiles: [],

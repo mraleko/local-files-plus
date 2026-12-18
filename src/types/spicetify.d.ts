@@ -34,6 +34,9 @@ declare namespace JSX {
 }
 
 declare namespace Spicetify {
+  const Tippy: ((target: Element, options?: Record<string, any>) => any) | undefined;
+  const TippyProps: Record<string, any> | undefined;
+
   const React: {
     createElement: (type: any, props?: any, ...children: any[]) => SpicetifyReact.ReactElement;
     Fragment: any;
