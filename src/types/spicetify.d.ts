@@ -94,6 +94,7 @@ declare namespace Spicetify {
         uid?: string;
         name?: string;
         isLocal?: boolean;
+        provider?: string;
         artists?: Array<{ name?: string; uri?: string }>;
         album?: { name?: string; uri?: string };
         metadata?: Record<string, string>;

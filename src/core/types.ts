@@ -18,6 +18,8 @@ export interface CustomAlbumConfig {
   isExplicit: boolean;
   /** Cached playlist title (used for sidebar matching & display) */
   cachedName?: string;
+  /** Cached playlist cover art URL (used to override Now Playing cover art for custom albums) */
+  cachedImageUrl?: string;
   /** Auto-derived primary artist from tracks (e.g. "Playboi Carti") */
   derivedArtist?: string;
   /** Optional album artist override for display & exact-match artist linking */

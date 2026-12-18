@@ -161,7 +161,10 @@ export class LocalFilesPlusStore {
   toggleCustomAlbum(
     playlistUri: string,
     defaults?: Partial<
-      Pick<CustomAlbumConfig, "cachedName" | "derivedArtist" | "customArtist" | "releaseYear">
+      Pick<
+        CustomAlbumConfig,
+        "cachedName" | "cachedImageUrl" | "derivedArtist" | "customArtist" | "releaseYear"
+      >
     >
   ): boolean {
     const canonical = normalizePlaylistUri(playlistUri);
@@ -179,6 +182,7 @@ export class LocalFilesPlusStore {
         isAlbum: nextIsAlbum,
         isExplicit: existing?.isExplicit ?? false,
         cachedName: existing?.cachedName ?? defaults?.cachedName,
+        cachedImageUrl: existing?.cachedImageUrl ?? defaults?.cachedImageUrl,
         derivedArtist: existing?.derivedArtist ?? defaults?.derivedArtist,
         customArtist: existing?.customArtist ?? defaults?.customArtist,
         releaseYear: existing?.releaseYear ?? defaults?.releaseYear,
@@ -206,6 +210,7 @@ export class LocalFilesPlusStore {
         isAlbum: existing?.isAlbum ?? false,
         isExplicit: nextExplicit,
         cachedName: existing?.cachedName,
+        cachedImageUrl: existing?.cachedImageUrl,
         derivedArtist: existing?.derivedArtist,
         customArtist: existing?.customArtist,
         releaseYear: existing?.releaseYear,
@@ -297,6 +302,7 @@ export class LocalFilesPlusStore {
           isAlbum: Boolean(cfg.isAlbum),
           isExplicit: Boolean(cfg.isExplicit),
           cachedName: typeof cfg.cachedName === "string" ? cfg.cachedName : undefined,
+          cachedImageUrl: typeof cfg.cachedImageUrl === "string" ? cfg.cachedImageUrl : undefined,
           derivedArtist: typeof cfg.derivedArtist === "string" ? cfg.derivedArtist : undefined,
           customArtist: typeof cfg.customArtist === "string" ? cfg.customArtist : undefined,
           releaseYear: typeof cfg.releaseYear === "string" ? cfg.releaseYear : undefined,

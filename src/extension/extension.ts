@@ -15,8 +15,10 @@ import {
 import {
   derivePrimaryArtistFromTracks,
   fetchPlaylistDetails,
+  getMosaicFallbackUrl,
   isLocalTrackUri,
   navigateToUri,
+  normalizeImageUrl,
   waitForSpicetify,
 } from "../core/spotifyApi";
 import { store } from "../core/storage";
@@ -29,6 +31,12 @@ const NAV_ACTIVE_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 
 // In-memory index of track URIs that belong to any playlist marked Explicit
 const explicitPlaylistTrackUris = new Set<string>();
+// In-memory custom album cover URLs and track membership (for Now Playing cover override)
+const customAlbumCoverCache = new Map<string, string>();
+const customAlbumTrackUris = new Map<string, Set<string>>();
+const inFlightCoverSync = new Set<string>();
+let observedNowPlayingWidget: HTMLElement | null = null;
+let nowPlayingAttrObserver: MutationObserver | null = null;
 // Preserves original sidebar text nodes so unmarking an album restores "Playlist • Owner" cleanly
 const sidebarOriginalText = new WeakMap<Text, string>();
 // Preserves original "Custom order" sort button text so unmarking an album restores it cleanly
@@ -362,6 +370,18 @@ body.lfp-custom-album-page .lfp-ext-view-as-first {
 .lfp-ext-nav-btn[data-lfp-css-tooltip]:hover::after {
   opacity: 1;
 }
+
+/* Fallback overlay image when a local file has no embedded cover art in Now Playing */
+.lfp-ext-cover-overlay {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  border-radius: inherit !important;
+  z-index: 2 !important;
+  pointer-events: none !important;
+}
 `;
 
 function injectExtensionStyles(): void {
@@ -431,6 +451,20 @@ async function syncPlaylistMetadata(playlistUri: string): Promise<void> {
     }
   }
 
+  if (details.tracks.length > 0) {
+    customAlbumTrackUris.set(
+      canonical,
+      new Set(details.tracks.map((t) => t.uri).filter(Boolean))
+    );
+  }
+
+  const normalizedCover = details.imageUrl
+    ? getMosaicFallbackUrl(details.imageUrl) ?? details.imageUrl
+    : "";
+  if (normalizedCover) {
+    customAlbumCoverCache.set(canonical, normalizedCover);
+  }
+
   const derived = derivePrimaryArtistFromTracks(details.tracks, "");
   const trackSumMs = details.tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0);
   const totalDurationMs = trackSumMs > 0 ? trackSumMs : details.totalDurationMs ?? 0;
@@ -445,11 +479,13 @@ async function syncPlaylistMetadata(playlistUri: string): Promise<void> {
 
   const needsUpdate =
     (details.name && cfg.cachedName !== details.name) ||
+    (normalizedCover && cfg.cachedImageUrl !== normalizedCover) ||
     (derived && cfg.derivedArtist !== derived);
 
   if (needsUpdate) {
     store.updateCustomAlbum(canonical, {
       cachedName: details.name || cfg.cachedName,
+      cachedImageUrl: normalizedCover || cfg.cachedImageUrl,
       derivedArtist: derived || cfg.derivedArtist,
     });
   }
@@ -1028,6 +1064,17 @@ function refreshPlaylistHeaderStats(playlistUri: string, nativeStatsSnapshot: st
           totalDurationMs,
           nativeStatsSnapshot,
         });
+        customAlbumTrackUris.set(
+          playlistUri,
+          new Set(details.tracks.map((t) => t.uri).filter(Boolean))
+        );
+      }
+
+      const normalizedCover = details.imageUrl
+        ? getMosaicFallbackUrl(details.imageUrl) ?? details.imageUrl
+        : "";
+      if (normalizedCover) {
+        customAlbumCoverCache.set(playlistUri, normalizedCover);
       }
 
       const cfg = store.getAlbumConfig(playlistUri);
@@ -1035,10 +1082,12 @@ function refreshPlaylistHeaderStats(playlistUri: string, nativeStatsSnapshot: st
       if (
         cfg &&
         ((details.name && cfg.cachedName !== details.name) ||
+          (normalizedCover && cfg.cachedImageUrl !== normalizedCover) ||
           (derived && cfg.derivedArtist !== derived))
       ) {
         store.updateCustomAlbum(playlistUri, {
           cachedName: details.name || cfg.cachedName,
+          cachedImageUrl: normalizedCover || cfg.cachedImageUrl,
           derivedArtist: derived || cfg.derivedArtist,
         });
       }
@@ -1204,11 +1253,11 @@ function enhanceCustomAlbumControls(headerRoot: HTMLElement, isAlbum: boolean): 
     const aria = (btn.getAttribute("aria-label") ?? "").trim();
     const titleAttr = (btn.getAttribute("title") ?? "").trim();
 
-    // A. Hide "+ Add" and "Name & details" pill buttons
+    // A. Hide "+ Add", "Mix", and "Name & details" pill buttons
     if (
       !btn.closest('[data-testid="action-bar-row"]') &&
-      (/^(add|name\s*&\s*details)$/i.test(text) ||
-        (!text && /^(add|add songs|name\s*&\s*details)$/i.test(aria)))
+      (/^(add|mix|name\s*&\s*details)$/i.test(text) ||
+        (!text && /^(add|add songs|mix|name\s*&\s*details)$/i.test(aria)))
     ) {
       btn.dataset.lfpAlbumHideCtrl = "true";
       pillButtons.push(btn);
@@ -1432,6 +1481,31 @@ function enhancePlaylistHeader(playlistUri: string): void {
   if (!isAlbum) {
     restoreNativePlaylistMetadata(headerRoot);
     return;
+  }
+
+  // Capture the custom album's live cover art URL from the header so Now Playing always stays in sync
+  const headerCoverImg =
+    headerRoot.querySelector<HTMLImageElement>(
+      '[data-testid="playlist-image"] img, .main-entityHeader-image img'
+    ) ??
+    Array.from(headerRoot.querySelectorAll<HTMLImageElement>("img")).find((img) => {
+      if (img.classList.contains("lfp-ext-album-meta-avatar")) return false;
+      if (img.closest('[role="grid"], [data-testid="playlist-tracklist"], [data-testid="action-bar-row"]')) {
+        return false;
+      }
+      const rect = img.getBoundingClientRect();
+      return rect.width >= 96 && rect.height >= 96;
+    });
+  if (headerCoverImg) {
+    const rawSrc = normalizeImageUrl(headerCoverImg.currentSrc || headerCoverImg.src);
+    const liveCover = rawSrc ? getMosaicFallbackUrl(rawSrc) ?? rawSrc : "";
+    if (liveCover) {
+      customAlbumCoverCache.set(playlistUri, liveCover);
+      const currentCfg = store.getAlbumConfig(playlistUri);
+      if (currentCfg && currentCfg.cachedImageUrl !== liveCover) {
+        store.updateCustomAlbum(playlistUri, { cachedImageUrl: liveCover });
+      }
+    }
   }
 
   const metaRow = findPlaylistMetadataRow(headerRoot);
@@ -2583,11 +2657,203 @@ function findNowPlayingArtistElement(widget: HTMLElement): HTMLElement | null {
   return null;
 }
 
+function getActiveCustomAlbumCoverUrl(): string | null {
+  const playerData = Spicetify.Player?.data;
+  const item = playerData?.item;
+  const contextUri = playerData?.context?.uri ?? "";
+  const contextPlaylistUri = normalizePlaylistUri(contextUri);
+  if (!contextPlaylistUri || !store.isCustomAlbum(contextPlaylistUri)) {
+    return null;
+  }
+
+  // Avoid overriding cover art for an unrelated song manually queued from outside the custom album
+  if (item?.provider === "queue" && item?.uri) {
+    const knownTracks = customAlbumTrackUris.get(contextPlaylistUri);
+    if (knownTracks && !knownTracks.has(item.uri)) {
+      return null;
+    }
+  }
+
+  const cached =
+    customAlbumCoverCache.get(contextPlaylistUri) ??
+    store.getAlbumConfig(contextPlaylistUri)?.cachedImageUrl ??
+    "";
+
+  if (!cached && !inFlightCoverSync.has(contextPlaylistUri)) {
+    inFlightCoverSync.add(contextPlaylistUri);
+    void syncPlaylistMetadata(contextPlaylistUri)
+      .then(() => {
+        enhanceNowPlayingCover();
+      })
+      .finally(() => {
+        inFlightCoverSync.delete(contextPlaylistUri);
+      });
+    return null;
+  }
+
+  if (!cached) return null;
+  return getMosaicFallbackUrl(cached) ?? cached;
+}
+
+function applyCoverToImageElement(img: HTMLImageElement, coverUrl: string | null): void {
+  const currentSrc = img.getAttribute("src") ?? "";
+
+  if (coverUrl) {
+    if (currentSrc !== coverUrl) {
+      if (img.dataset.lfpAppliedCover !== currentSrc) {
+        img.dataset.lfpOrigSrc = currentSrc;
+        img.dataset.lfpOrigSrcset = img.getAttribute("srcset") ?? "";
+      }
+      img.dataset.lfpAppliedCover = coverUrl;
+      img.removeAttribute("srcset");
+      img.src = coverUrl;
+    }
+    return;
+  }
+
+  if (img.dataset.lfpAppliedCover) {
+    // Only restore saved src if React hasn't already updated the <img> to a different track's cover
+    if (currentSrc === img.dataset.lfpAppliedCover && img.dataset.lfpOrigSrc) {
+      img.src = img.dataset.lfpOrigSrc;
+      if (img.dataset.lfpOrigSrcset) {
+        img.setAttribute("srcset", img.dataset.lfpOrigSrcset);
+      }
+    }
+    delete img.dataset.lfpAppliedCover;
+    delete img.dataset.lfpOrigSrc;
+    delete img.dataset.lfpOrigSrcset;
+  }
+}
+
+function updateMediaSessionCover(coverUrl: string | null): void {
+  if (!coverUrl || !/^https?:\/\//i.test(coverUrl)) return;
+  try {
+    const ms = navigator.mediaSession;
+    if (!ms?.metadata) return;
+    const currentArtwork = ms.metadata.artwork;
+    if (
+      Array.isArray(currentArtwork) &&
+      currentArtwork.length > 0 &&
+      currentArtwork[0]?.src === coverUrl
+    ) {
+      return;
+    }
+    ms.metadata.artwork = [{ src: coverUrl, sizes: "512x512", type: "image/jpeg" }];
+  } catch {
+    // Ignore environments with read-only MediaSession metadata
+  }
+}
+
+function ensureNowPlayingCoverObserver(widget: HTMLElement): void {
+  if (observedNowPlayingWidget === widget) return;
+  if (nowPlayingAttrObserver) {
+    nowPlayingAttrObserver.disconnect();
+  }
+  observedNowPlayingWidget = widget;
+  nowPlayingAttrObserver = new MutationObserver(() => {
+    enhanceNowPlayingCover();
+  });
+  nowPlayingAttrObserver.observe(widget, {
+    attributes: true,
+    attributeFilter: ["src", "srcset"],
+    childList: true,
+    subtree: true,
+  });
+}
+
 /**
- * Enhances the bottom-left Now Playing bar with exact-match local file artist links
- * (without adding an Explicit E badge in the bottom-left player).
+ * Displays the Custom Album's playlist cover art on the Now Playing bar, right-side
+ * Now Playing View panel, and OS Media Session whenever playing tracks from a Custom Album
+ * (including streaming Spotify songs that have a different official album cover).
+ */
+function enhanceNowPlayingCover(): void {
+  const coverUrl = getActiveCustomAlbumCoverUrl();
+
+  const widget = document.querySelector<HTMLElement>(
+    '[data-testid="now-playing-widget"], .main-nowPlayingWidget-nowPlaying, [data-testid="now-playing-bar"], footer'
+  );
+
+  if (widget) {
+    ensureNowPlayingCoverObserver(widget);
+
+    const coverImgs = Array.from(
+      widget.querySelectorAll<HTMLImageElement>(
+        '[data-testid="cover-art-image"], .main-coverSlotCollapsed-container img, .cover-art img'
+      )
+    ).filter((img) => !img.classList.contains("lfp-ext-cover-overlay"));
+
+    const primaryCoverImg =
+      coverImgs[0] ??
+      Array.from(widget.querySelectorAll<HTMLImageElement>("img")).find(
+        (img) => !img.classList.contains("lfp-ext-cover-overlay")
+      ) ??
+      null;
+
+    if (primaryCoverImg) {
+      applyCoverToImageElement(primaryCoverImg, coverUrl);
+      widget
+        .querySelectorAll<HTMLElement>('[data-lfp-cover-overlay="true"]')
+        .forEach((el) => el.remove());
+    } else {
+      // Local file without embedded artwork: overlay the custom album cover onto the placeholder slot
+      const coverSlot = widget.querySelector<HTMLElement>(
+        '[data-testid="cover-art-button"], .main-coverSlotCollapsed-container, .cover-art'
+      );
+      if (coverSlot) {
+        let overlay = coverSlot.querySelector<HTMLImageElement>(
+          ':scope > [data-lfp-cover-overlay="true"]'
+        );
+        if (coverUrl) {
+          if (getComputedStyle(coverSlot).position === "static") {
+            coverSlot.style.position = "relative";
+          }
+          if (!overlay) {
+            overlay = document.createElement("img");
+            overlay.className = "lfp-ext-cover-overlay";
+            overlay.dataset.lfpCoverOverlay = "true";
+            overlay.alt = "";
+            coverSlot.appendChild(overlay);
+          }
+          if (overlay.getAttribute("src") !== coverUrl) {
+            overlay.src = coverUrl;
+          }
+        } else if (overlay) {
+          overlay.remove();
+        }
+      }
+    }
+  }
+
+  // Also override the top album cover inside the right-side Now Playing View panel if open
+  const npvPanel = document.querySelector<HTMLElement>(
+    '[data-testid="NPV_Panel_OpenDiv"], aside[aria-label="Now playing view"], .Root__right-sidebar'
+  );
+  if (npvPanel) {
+    const npvCoverCandidates = Array.from(
+      npvPanel.querySelectorAll<HTMLImageElement>(
+        '.main-nowPlayingView-nowPlayingWidget img, .main-nowPlayingView-coverArtContainer img, .main-nowPlayingView-coverArt img, [data-testid="NPV_Panel_OpenDiv"] [data-testid="cover-art-image"]'
+      )
+    ).filter(
+      (img) =>
+        !img.closest(
+          '[data-testid="artist-card"], .main-nowPlayingView-aboutArtist, .main-nowPlayingView-queue, [aria-label="Next in queue"]'
+        )
+    );
+    for (const img of npvCoverCandidates) {
+      applyCoverToImageElement(img, coverUrl);
+    }
+  }
+
+  updateMediaSessionCover(coverUrl);
+}
+
+/**
+ * Enhances the bottom-left Now Playing bar with custom album cover art and
+ * exact-match local file artist links (without adding an Explicit E badge in the bottom-left player).
  */
 function enhanceNowPlayingBar(): void {
+  enhanceNowPlayingCover();
+
   const item = Spicetify.Player?.data?.item;
 
   const widget = document.querySelector<HTMLElement>(
@@ -2808,8 +3074,10 @@ function enhanceEditDetailsModal(): void {
   });
 
   Spicetify.Player.addEventListener("songchange", () => {
-    setTimeout(enhanceNowPlayingBar, 120);
-    setTimeout(enhanceNowPlayingBar, 450);
+    enhanceNowPlayingCover();
+    setTimeout(enhanceNowPlayingBar, 80);
+    setTimeout(enhanceNowPlayingBar, 250);
+    setTimeout(enhanceNowPlayingBar, 600);
   });
 
   const observer = new MutationObserver(() => {
