@@ -1,4 +1,5 @@
 import {
+  extractIdFromUri,
   formatAlbumStats,
   normalizeExact,
   normalizePlaylistUri,
@@ -14,15 +15,17 @@ import {
 } from "../core/resolver";
 import {
   derivePrimaryArtistFromTracks,
+  fetchArtistMoreReleases,
   fetchPlaylistDetails,
   getMosaicFallbackUrl,
   isLocalTrackUri,
   navigateToUri,
   normalizeImageUrl,
+  playContext,
   waitForSpicetify,
 } from "../core/spotifyApi";
 import { store } from "../core/storage";
-import type { ArtistSegment, CustomAlbumConfig } from "../core/types";
+import type { ArtistReleaseItem, ArtistSegment, CustomAlbumConfig } from "../core/types";
 
 const EXT_STYLE_ID = "lfp-ext-styles";
 const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
@@ -57,6 +60,11 @@ interface ResolvedHeaderArtist {
 }
 const headerArtistCache = new Map<string, ResolvedHeaderArtist>();
 const inFlightHeaderArtists = new Set<string>();
+// In-memory "More by <Artist>" releases cache keyed by Spotify artist URI
+const artistReleasesCache = new Map<string, ArtistReleaseItem[]>();
+const inFlightArtistReleases = new Set<string>();
+let moreByResizeObserver: ResizeObserver | null = null;
+let observedMoreByEl: HTMLElement | null = null;
 let triggerEnhance: () => void = () => {};
 // Cached native Spotify explicit badge style/SVG sampled at runtime for 1:1 visual parity
 let nativeExplicitSynced = false;
@@ -283,10 +291,11 @@ body.lfp-hide-playlist-numbers [data-lfp-track-num="true"] {
   opacity: 0 !important;
 }
 
-/* Album-style compact tracklist: hide per-track cover thumbnails, playlist controls, Date added, and Sort-by menu items inside Custom Albums */
+/* Album-style compact tracklist: hide per-track cover thumbnails, playlist controls, Date added, Recommendations, and Sort-by menu items inside Custom Albums */
 body.lfp-custom-album-page [data-lfp-album-hide-ctrl="true"],
 body.lfp-custom-album-page [data-lfp-hide-date-added="true"],
 body.lfp-custom-album-page [data-lfp-hide-sort-item="true"],
+body.lfp-custom-album-page [data-lfp-hide-rec="true"],
 body.lfp-custom-album-page [data-lfp-album-thumb="true"],
 body.lfp-custom-album-page .Root__main-view .main-trackList-rowImage,
 body.lfp-custom-album-page #main-view .main-trackList-rowImage,
@@ -300,6 +309,134 @@ body.lfp-custom-album-page main [role="grid"] [role="row"] [aria-colindex="2"] i
 body.lfp-custom-album-page .lfp-ext-view-as-first {
   border-top: none !important;
   margin-top: 0 !important;
+}
+
+/* Native-matching "More by <Artist>" shelf below Custom Album tracklist */
+.lfp-ext-more-by {
+  margin-top: 40px;
+  padding-bottom: 32px;
+}
+
+.lfp-ext-more-by-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.lfp-ext-more-by-title {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--spice-text, #ffffff);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.lfp-ext-more-by-title:hover {
+  text-decoration: underline;
+}
+
+.lfp-ext-more-by-all {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--text-subdued, #b3b3b3);
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lfp-ext-more-by-all:hover {
+  color: var(--spice-text, #ffffff);
+  text-decoration: underline;
+}
+
+.lfp-ext-more-by-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin: 0 -12px;
+}
+
+.lfp-ext-more-by-card {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 0.15s ease;
+}
+
+.lfp-ext-more-by-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.lfp-ext-more-by-cover-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #282828;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.lfp-ext-more-by-cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.lfp-ext-more-by-play {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 48px;
+  height: 48px;
+  border: none;
+  border-radius: 50%;
+  background: var(--spice-button, #1ed760);
+  color: #000000;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.2s ease, transform 0.2s ease, background-color 0.15s ease;
+}
+
+.lfp-ext-more-by-card:hover .lfp-ext-more-by-play {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.lfp-ext-more-by-play:hover {
+  background: var(--spice-button-active, #3be477);
+  transform: scale(1.04);
+}
+
+.lfp-ext-more-by-card-title {
+  margin-top: 10px;
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--spice-text, #ffffff);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lfp-ext-more-by-card-year {
+  margin-top: 4px;
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--text-subdued, #b3b3b3);
 }
 
 /* Fallback overlay image when a local file has no embedded cover art in Now Playing */
@@ -592,6 +729,7 @@ function setupDelegatedLinkClicks(): void {
       ) {
         store.clearLinkCache();
         headerArtistCache.clear();
+        artistReleasesCache.clear();
       }
 
       const linkEl = target?.closest?.("[data-lfp-uri]") as HTMLElement | null;
@@ -1252,6 +1390,278 @@ function enhanceSortViewMenu(): void {
   }
 }
 
+function findMainPlaylistTracklist(root: HTMLElement): HTMLElement | null {
+  const direct = root.querySelector<HTMLElement>('[data-testid="playlist-tracklist"]');
+  if (direct) return direct;
+
+  const grids = root.querySelectorAll<HTMLElement>('[role="grid"]');
+  for (const grid of grids) {
+    if (
+      grid.closest(
+        '[data-lfp-hide-rec="true"], .playlist-playlist-recommendedTrackList, [data-testid="recommended-track"]'
+      )
+    ) {
+      continue;
+    }
+    return grid;
+  }
+  return null;
+}
+
+function clearCustomAlbumFooter(headerRoot: HTMLElement): void {
+  headerRoot
+    .querySelectorAll<HTMLElement>('[data-lfp-hide-rec="true"]')
+    .forEach((el) => delete el.dataset.lfpHideRec);
+  headerRoot
+    .querySelectorAll<HTMLElement>('[data-lfp-more-by="true"]')
+    .forEach((el) => el.remove());
+  if (moreByResizeObserver) {
+    moreByResizeObserver.disconnect();
+    observedMoreByEl = null;
+  }
+}
+
+/**
+ * Replaces the playlist "Find more" / "Recommended" footer on Custom Albums with
+ * Spotify's native Album "More by <Artist>" discography shelf when the album artist
+ * exact-matches a Spotify artist — or leaves it cleanly empty when there is no match.
+ */
+function enhanceCustomAlbumFooter(
+  headerRoot: HTMLElement,
+  isAlbum: boolean,
+  matchedArtist: { text: string; uri: string } | null
+): void {
+  if (!isAlbum) {
+    clearCustomAlbumFooter(headerRoot);
+    return;
+  }
+
+  const mainTracklist = findMainPlaylistTracklist(headerRoot);
+  if (!mainTracklist) return;
+
+  const isAfterMainTracklist = (el: HTMLElement): boolean =>
+    !mainTracklist.contains(el) &&
+    !el.closest('[data-lfp-more-by="true"]') &&
+    (mainTracklist.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+  const markSectionAfterTracklist = (seed: HTMLElement): void => {
+    let target: HTMLElement = seed;
+    while (
+      target.parentElement &&
+      target.parentElement !== headerRoot &&
+      !target.parentElement.contains(mainTracklist) &&
+      !target.parentElement.querySelector("h1, [data-testid='action-bar-row']")
+    ) {
+      target = target.parentElement;
+    }
+    if (isAfterMainTracklist(target)) {
+      target.dataset.lfpHideRec = "true";
+    }
+  };
+
+  // 1. Hide "Find more" button and Recommended section below the main tracklist
+  headerRoot
+    .querySelectorAll<HTMLElement>(
+      '.playlist-playlist-recommendedTrackList, [data-testid="recommended-track"]'
+    )
+    .forEach((el) => {
+      if (isAfterMainTracklist(el)) markSectionAfterTracklist(el);
+    });
+
+  headerRoot
+    .querySelectorAll<HTMLElement>('button, h1, h2, h3, [data-encore-id="text"]')
+    .forEach((el) => {
+      if (!isAfterMainTracklist(el) || el.closest('[data-lfp-hide-rec="true"]')) return;
+      const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (
+        /^find more$/i.test(text) ||
+        /^recommended$/i.test(text) ||
+        /^based on what's in this playlist$/i.test(text)
+      ) {
+        markSectionAfterTracklist(el);
+      }
+    });
+
+  // 2. If the album artist does not exact-match any Spotify artist, leave the bottom empty
+  if (!matchedArtist?.uri) {
+    headerRoot
+      .querySelectorAll<HTMLElement>('[data-lfp-more-by="true"]')
+      .forEach((el) => el.remove());
+    return;
+  }
+
+  const artistUri = matchedArtist.uri;
+  const artistName = matchedArtist.text;
+  const artistId = extractIdFromUri(artistUri);
+
+  // Fetch artist releases once (cached in memory per artist URI)
+  const releases = artistReleasesCache.get(artistUri);
+  if (releases === undefined) {
+    if (!inFlightArtistReleases.has(artistUri)) {
+      inFlightArtistReleases.add(artistUri);
+      void fetchArtistMoreReleases(artistUri, artistName)
+        .then((items) => {
+          artistReleasesCache.set(artistUri, items);
+          triggerEnhance();
+        })
+        .catch(() => {
+          artistReleasesCache.set(artistUri, []);
+        })
+        .finally(() => {
+          inFlightArtistReleases.delete(artistUri);
+        });
+    }
+    return;
+  }
+
+  if (releases.length === 0) {
+    headerRoot
+      .querySelectorAll<HTMLElement>('[data-lfp-more-by="true"]')
+      .forEach((el) => el.remove());
+    return;
+  }
+
+  // Locate insertion anchor directly after the main tracklist in the same content column
+  let tracklistAnchor: HTMLElement = mainTracklist;
+  while (
+    tracklistAnchor.parentElement &&
+    tracklistAnchor.parentElement !== headerRoot &&
+    tracklistAnchor.parentElement.children.length === 1
+  ) {
+    tracklistAnchor = tracklistAnchor.parentElement;
+  }
+  const host = tracklistAnchor.parentElement;
+  if (!host) return;
+
+  let section = host.querySelector<HTMLElement>(':scope > [data-lfp-more-by="true"]');
+  headerRoot.querySelectorAll<HTMLElement>('[data-lfp-more-by="true"]').forEach((el) => {
+    if (el !== section) el.remove();
+  });
+
+  if (!section) {
+    section = document.createElement("section");
+    section.className = "lfp-ext-more-by";
+    section.dataset.lfpMoreBy = "true";
+
+    // Match the tracklist's horizontal alignment if the parent container has no side padding
+    const hostCs = getComputedStyle(host);
+    const hostPadL = Number.parseFloat(hostCs.paddingLeft || "0");
+    if (!Number.isFinite(hostPadL) || hostPadL < 4) {
+      const tlCs = getComputedStyle(mainTracklist);
+      const tlPadL = Number.parseFloat(tlCs.paddingLeft || "0");
+      const tlPadR = Number.parseFloat(tlCs.paddingRight || "0");
+      section.style.paddingLeft =
+        Number.isFinite(tlPadL) && tlPadL >= 4 ? `${Math.round(tlPadL)}px` : "24px";
+      section.style.paddingRight =
+        Number.isFinite(tlPadR) && tlPadR >= 4 ? `${Math.round(tlPadR)}px` : "24px";
+    }
+
+    host.insertBefore(section, tracklistAnchor.nextSibling);
+  }
+
+  // Keep single-row card count synced smoothly on window resize
+  if (observedMoreByEl !== section && typeof ResizeObserver !== "undefined") {
+    if (moreByResizeObserver) moreByResizeObserver.disconnect();
+    observedMoreByEl = section;
+    moreByResizeObserver = new ResizeObserver(() => {
+      triggerEnhance();
+    });
+    moreByResizeObserver.observe(section);
+  }
+
+  const availWidth =
+    section.clientWidth -
+    (Number.parseFloat(getComputedStyle(section).paddingLeft || "0") || 0) -
+    (Number.parseFloat(getComputedStyle(section).paddingRight || "0") || 0);
+  const colCount =
+    availWidth > 0
+      ? Math.max(2, Math.min(8, Math.floor((availWidth + 12) / 176)))
+      : 6;
+  const visibleReleases = releases.slice(0, colCount);
+
+  const sig = `${artistUri}|${artistName}|${colCount}|${visibleReleases
+    .map((r) => r.uri)
+    .join(",")}`;
+  if (section.dataset.lfpMoreBySig === sig) return;
+  section.dataset.lfpMoreBySig = sig;
+  section.textContent = "";
+
+  // Header: "More by <Artist>" + "See discography"
+  const header = document.createElement("div");
+  header.className = "lfp-ext-more-by-header";
+
+  const titleLink = document.createElement("a");
+  titleLink.className = "lfp-ext-more-by-title";
+  titleLink.textContent = `More by ${artistName}`;
+  titleLink.setAttribute("data-lfp-uri", artistUri);
+  header.appendChild(titleLink);
+
+  if (artistId) {
+    const discogLink = document.createElement("a");
+    discogLink.className = "lfp-ext-more-by-all";
+    discogLink.textContent = "See discography";
+    discogLink.setAttribute("data-lfp-uri", `/artist/${artistId}/discography/all`);
+    header.appendChild(discogLink);
+  }
+
+  section.appendChild(header);
+
+  // Single-row card shelf matching Spotify's native Album page
+  const grid = document.createElement("div");
+  grid.className = "lfp-ext-more-by-grid";
+  grid.style.gridTemplateColumns = `repeat(${colCount}, minmax(0, 1fr))`;
+
+  for (const rel of visibleReleases) {
+    const card = document.createElement("div");
+    card.className = "lfp-ext-more-by-card";
+    card.setAttribute("data-lfp-uri", rel.uri);
+    card.setAttribute("role", "link");
+    card.setAttribute("tabindex", "0");
+
+    const coverWrap = document.createElement("div");
+    coverWrap.className = "lfp-ext-more-by-cover-wrap";
+
+    if (rel.imageUrl) {
+      const img = document.createElement("img");
+      img.className = "lfp-ext-more-by-cover";
+      img.src = rel.imageUrl;
+      img.alt = rel.name;
+      img.loading = "lazy";
+      coverWrap.appendChild(img);
+    }
+
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "lfp-ext-more-by-play";
+    playBtn.setAttribute("aria-label", `Play ${rel.name}`);
+    playBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M7.05 3.606l13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z"/></svg>';
+    playBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void playContext(rel.uri);
+    });
+    coverWrap.appendChild(playBtn);
+    card.appendChild(coverWrap);
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "lfp-ext-more-by-card-title";
+    titleEl.textContent = rel.name;
+    card.appendChild(titleEl);
+
+    if (rel.year) {
+      const yearEl = document.createElement("div");
+      yearEl.className = "lfp-ext-more-by-card-year";
+      yearEl.textContent = rel.year;
+      card.appendChild(yearEl);
+    }
+
+    grid.appendChild(card);
+  }
+
+  section.appendChild(grid);
+}
+
 /**
  * Updates the native Spotify playlist header when marked as an Album:
  * 1. Displays "Album" instead of "Public Playlist" / "Private Playlist" / "Playlist".
@@ -1297,6 +1707,7 @@ function enhancePlaylistHeader(playlistUri: string): void {
   // 3. Metadata row formatting (match regular Album header except for year)
   if (!isAlbum) {
     restoreNativePlaylistMetadata(headerRoot);
+    enhanceCustomAlbumFooter(headerRoot, false, null);
     return;
   }
 
@@ -1373,6 +1784,14 @@ function enhancePlaylistHeader(playlistUri: string): void {
     ? [{ text: artistName, uri: null, imageUrl: null, separator: "" }]
     : [];
   const avatarUrl = resolvedArtist?.avatarUrl ?? "";
+
+  // 4. Replace playlist "Find more" / "Recommended" footer with "More by <Artist>" (or empty if unmatched)
+  const firstMatchedArtist = segments.find((s) => Boolean(s.uri));
+  enhanceCustomAlbumFooter(
+    headerRoot,
+    true,
+    firstMatchedArtist?.uri ? { text: firstMatchedArtist.text, uri: firstMatchedArtist.uri } : null
+  );
 
   const domStats = computeDomTracklistStats(nativeStatsRaw);
   const effectiveStats =
@@ -1723,16 +2142,27 @@ function getVisibleTrackRows(): HTMLElement[] {
   const mainRoot =
     document.querySelector<HTMLElement>(".Root__main-view, #main-view, main") ?? document.body;
 
-  const rawMatches = mainRoot.querySelectorAll<HTMLElement>(
+  // Scope to the primary tracklist so playlist Recommended rows below are never treated as album tracks
+  const primaryTracklist = findMainPlaylistTracklist(mainRoot) ?? mainRoot;
+
+  const rawMatches = primaryTracklist.querySelectorAll<HTMLElement>(
     [
       '[data-testid="tracklist-row"]',
       ".main-trackList-trackListRow",
       '[role="grid"] [role="row"]',
+      '[role="row"]',
     ].join(", ")
   );
 
   const uniqueRows = new Set<HTMLElement>();
   for (const el of rawMatches) {
+    if (
+      el.closest(
+        '[data-lfp-hide-rec="true"], .playlist-playlist-recommendedTrackList, [data-testid="recommended-track"]'
+      )
+    ) {
+      continue;
+    }
     if (el.querySelector('[role="columnheader"]')) continue;
     const row = (el.closest('[role="row"]') as HTMLElement | null) ?? el;
     if (row.querySelector('[role="columnheader"]')) continue;

@@ -149,3 +149,10 @@ export interface ParsedLocalUri {
   track: string;
   durationSec: number;
 }
+
+export interface ArtistReleaseItem {
+  uri: string;
+  name: string;
+  year: string;
+  imageUrl: string | null;
+}

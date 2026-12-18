@@ -2,12 +2,14 @@ import {
   extractIdFromUri,
   findExactAlbumMatch,
   findExactArtistMatch,
+  normalizeExact,
   normalizePlaylistUri,
   parseLocalUri,
   type AlbumCandidate,
   type ArtistCandidate,
 } from "./matching";
 import type {
+  ArtistReleaseItem,
   LibraryItemKind,
   ParsedLocalUri,
   UnifiedAlbumCard,
@@ -1264,6 +1266,198 @@ export async function fetchArtistAvatarUrl(
   }
 
   return null;
+}
+
+function pushReleaseNode(
+  node: any,
+  out: ArtistReleaseItem[],
+  seen: Set<string>
+): void {
+  if (!node || typeof node !== "object") return;
+  const rel = node.releases?.items?.[0] ?? node;
+  const uri = typeof rel?.uri === "string" ? rel.uri : "";
+  if (!uri.startsWith("spotify:album:") || seen.has(uri)) return;
+  const name = typeof rel?.name === "string" ? rel.name.trim() : "";
+  if (!name) return;
+
+  seen.add(uri);
+  out.push({
+    uri,
+    name,
+    year: extractYear(rel?.date ?? rel?.releaseDate ?? rel?.release_date ?? rel?.year),
+    imageUrl: pickImageUrl(rel?.coverArt ?? rel?.images),
+  });
+}
+
+function extractDiscographyReleases(
+  discography: any,
+  out: ArtistReleaseItem[],
+  seen: Set<string>
+): void {
+  if (!discography || typeof discography !== "object") return;
+  const buckets = [
+    discography.popularReleasesAlbums?.items,
+    discography.popularReleases?.items,
+    discography.albums?.items,
+    discography.singles?.items,
+    discography.compilations?.items,
+  ];
+  for (const list of buckets) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      pushReleaseNode(item, out, seen);
+    }
+  }
+}
+
+function extractMatchingArtistAlbumsFromGraphQL(
+  node: any,
+  artistUri: string,
+  normArtistName: string,
+  out: ArtistReleaseItem[],
+  seen: Set<string>,
+  depth = 0
+): void {
+  if (!node || typeof node !== "object" || depth > 18) return;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      extractMatchingArtistAlbumsFromGraphQL(item, artistUri, normArtistName, out, seen, depth + 1);
+    }
+    return;
+  }
+
+  const uri = typeof node.uri === "string" ? node.uri : "";
+  if (uri.startsWith("spotify:album:") && !seen.has(uri)) {
+    const rawArtists: any[] = Array.isArray(node.artists?.items)
+      ? node.artists.items
+      : Array.isArray(node.artists)
+      ? node.artists
+      : [];
+    const matchesArtist = rawArtists.some((a) => {
+      const aUri = typeof a?.uri === "string" ? a.uri : "";
+      if (artistUri && aUri === artistUri) return true;
+      const aName = String(a?.profile?.name ?? a?.name ?? "");
+      return Boolean(normArtistName && normalizeExact(aName) === normArtistName);
+    });
+    if (matchesArtist) {
+      pushReleaseNode(node, out, seen);
+    }
+  }
+
+  for (const key of Object.keys(node)) {
+    const val = node[key];
+    if (val && typeof val === "object") {
+      extractMatchingArtistAlbumsFromGraphQL(val, artistUri, normArtistName, out, seen, depth + 1);
+    }
+  }
+}
+
+/**
+ * Fetches an artist's releases ("More by <Artist>") matching native Spotify Album pages:
+ * 1. Internal GraphQL `queryArtistOverview` / `queryArtistDiscography*` (exact Popular Releases order)
+ * 2. CosmosAsync & live OAuth Web API `/v1/artists/:id/albums`
+ * 3. Internal GraphQL album search strictly filtered to the exact artist URI/name
+ */
+export async function fetchArtistMoreReleases(
+  artistUri: string,
+  artistName: string
+): Promise<ArtistReleaseItem[]> {
+  if (!artistUri || !artistUri.startsWith("spotify:artist:")) return [];
+  const artistId = extractIdFromUri(artistUri);
+  const normArtistName = normalizeExact(artistName);
+  const out: ArtistReleaseItem[] = [];
+  const seen = new Set<string>();
+
+  // Strategy 1: Internal GraphQL artist overview / discography queries
+  const defs = Spicetify.GraphQL?.Definitions;
+  if (defs) {
+    const preferredKeys = [
+      "queryArtistOverview",
+      "fetchArtistOverview",
+      "queryArtistDiscographyOverview",
+      "queryArtistDiscographyAll",
+    ];
+    for (const key of Object.keys(defs)) {
+      if (/artist.*(overview|discography)/i.test(key) && !preferredKeys.includes(key)) {
+        preferredKeys.push(key);
+      }
+    }
+
+    for (const key of preferredKeys) {
+      const def = defs[key];
+      if (!def) continue;
+      const isDiscog = /discography/i.test(key);
+      const vars = isDiscog
+        ? { uri: artistUri, offset: 0, limit: 20 }
+        : { uri: artistUri, locale: "", includePrerelease: false };
+      try {
+        const res = await runGraphQLQuery(def, vars);
+        const union = res?.data?.artistUnion ?? res?.data?.artist;
+        extractDiscographyReleases(union?.discography ?? res?.data?.discography, out, seen);
+        if (out.length > 0) return out.slice(0, 12);
+      } catch {
+        // Try next query
+      }
+    }
+  }
+
+  // Strategy 2: CosmosAsync GET /v1/artists/:id/albums
+  if (artistId) {
+    const url = `https://api.spotify.com/v1/artists/${artistId}/albums?include_groups=album,single&limit=20`;
+    try {
+      const res = await Spicetify.CosmosAsync.get(url);
+      const items: any[] = Array.isArray(res?.items) ? res.items : [];
+      for (const al of items) {
+        pushReleaseNode(al, out, seen);
+      }
+      if (out.length > 0) return out.slice(0, 12);
+    } catch {
+      // Try next strategy
+    }
+
+    // Strategy 3: Live OAuth token fetch /v1/artists/:id/albums
+    try {
+      const token = await getSpotifyAccessToken();
+      if (token) {
+        const resp = await fetch(url, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (resp.ok) {
+          const res = await resp.json();
+          const items: any[] = Array.isArray(res?.items) ? res.items : [];
+          for (const al of items) {
+            pushReleaseNode(al, out, seen);
+          }
+          if (out.length > 0) return out.slice(0, 12);
+        }
+      }
+    } catch {
+      // Try next strategy
+    }
+  }
+
+  // Strategy 4: Internal GraphQL search filtered strictly to exact-matched artist URI/name
+  if (artistName.trim()) {
+    for (const attempt of getGraphQLSearchAttempts(artistName.trim(), "searchAlbums")) {
+      try {
+        const res = await runGraphQLQuery(attempt.def, attempt.variables);
+        if (res?.data) {
+          extractMatchingArtistAlbumsFromGraphQL(
+            res.data,
+            artistUri,
+            normArtistName,
+            out,
+            seen
+          );
+          if (out.length >= 8) break;
+        }
+      } catch {
+        // Try next search query
+      }
+    }
+  }
+
+  return out.slice(0, 12);
 }
 
 /**
