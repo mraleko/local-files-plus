@@ -252,8 +252,8 @@ const APP_CSS = `
 }
 
 .lfp-cover-local-files {
-  background: linear-gradient(135deg, #006450 0%, #1db954 100%);
-  color: #ffffff;
+  background: linear-gradient(145deg, #271e6e 0%, #3a2999 100%);
+  color: #9e86ff;
 }
 
 .lfp-cover-liked-songs {

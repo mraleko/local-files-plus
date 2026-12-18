@@ -90,17 +90,35 @@ export function openCustomAlbumView(playlistUri: string): void {
   Spicetify.Platform.History.push(`/local-files-plus/album/${id}`);
 }
 
+function normalizeImageUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("spotify:image:")) {
+    const id = trimmed.slice("spotify:image:".length);
+    return id ? `https://i.scdn.co/image/${id}` : null;
+  }
+  if (/^(https?:|data:|blob:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
 function pickImageUrl(images: any): string | null {
   if (!images) return null;
-  if (typeof images === "string") return images;
+  if (typeof images === "string") return normalizeImageUrl(images);
   if (Array.isArray(images)) {
     for (const img of images) {
-      if (typeof img === "string" && img) return img;
-      if (img?.url) return img.url;
+      const direct = normalizeImageUrl(img);
+      if (direct) return direct;
+      const fromObj = normalizeImageUrl(img?.url);
+      if (fromObj) return fromObj;
     }
   }
-  if (images?.url) return images.url;
-  if (images?.items?.[0]?.sources?.[0]?.url) return images.items[0].sources[0].url;
+  const single = normalizeImageUrl(images?.url);
+  if (single) return single;
+  const nested = normalizeImageUrl(images?.items?.[0]?.sources?.[0]?.url);
+  if (nested) return nested;
   return null;
 }
 
@@ -195,7 +213,10 @@ function mapRawSidebarItem(item: any, index: number): UnifiedLibraryItem | null 
     name: name || "Untitled",
     creatorName,
     creatorUri,
-    imageUrl: pickImageUrl(item.images ?? item.coverArt ?? item.avatar),
+    imageUrl:
+      kind === "local-files"
+        ? null
+        : pickImageUrl(item.images ?? item.coverArt ?? item.avatar),
     releaseYear: extractYear(item.date ?? item.releaseDate ?? item.year),
     pinned: Boolean(item.pinned),
     addedAt: toTimestamp(item.addedAt),

@@ -81,10 +81,21 @@ function MusicNoteIcon() {
   );
 }
 
-function FolderIcon() {
+function LocalFilesIcon() {
   return (
-    <svg width="48" height="48" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z" />
+    <svg
+      width="56"
+      height="56"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="12" cy="12" r="9.5" />
+      <path d="M12 16V8" />
+      <path d="M8.5 11.5L12 8l3.5 3.5" />
     </svg>
   );
 }
@@ -122,6 +133,7 @@ export function AlbumGridView() {
   );
   const [sortMenuOpen, setSortMenuOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [brokenImages, setBrokenImages] = React.useState<Record<string, boolean>>({});
   const sortMenuRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => store.subscribe(setState), []);
@@ -387,7 +399,7 @@ export function AlbumGridView() {
     if (item.kind === "local-files") {
       return (
         <div className="lfp-cover-placeholder lfp-cover-local-files">
-          <FolderIcon />
+          <LocalFilesIcon />
         </div>
       );
     }
@@ -492,12 +504,18 @@ export function AlbumGridView() {
                 <div
                   className={`lfp-cover-wrap ${isArtist ? "lfp-cover-wrap--artist" : ""}`}
                 >
-                  {item.imageUrl ? (
+                  {item.imageUrl && !brokenImages[item.imageUrl] ? (
                     <img
                       className="lfp-cover-img"
                       src={item.imageUrl}
                       alt={item.name}
                       loading="lazy"
+                      onError={() => {
+                        const url = item.imageUrl;
+                        if (url) {
+                          setBrokenImages((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+                        }
+                      }}
                     />
                   ) : (
                     renderCoverPlaceholder(item)
