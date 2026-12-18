@@ -9,6 +9,7 @@ import {
   formatTotalDuration,
   normalizeExact,
   normalizePlaylistUri,
+  parseDurationTextToMs,
   parseLocalUri,
   reorderArray,
   splitMultiArtistRaw,
@@ -151,6 +152,10 @@ test("duration formatters produce clean album & track timestamps", () => {
   assert.equal(formatAlbumStats(17, (36 * 60 + 25) * 1000), "17 songs, 36 min 25 sec");
   assert.equal(formatAlbumStats(1, 195000), "1 song, 3 min 15 sec");
   assert.equal(formatAlbumStats(0, 0), "0 songs");
+  assert.equal(parseDurationTextToMs("3:24"), 204000);
+  assert.equal(parseDurationTextToMs("0:45"), 45000);
+  assert.equal(parseDurationTextToMs("1:02:05"), 3725000);
+  assert.equal(parseDurationTextToMs("not a time"), 0);
 });
 
 test("LocalFilesPlusStore handles custom albums, explicit propagation, overrides, and JSON backup", () => {

@@ -2,6 +2,7 @@ import {
   formatAlbumStats,
   normalizeExact,
   normalizePlaylistUri,
+  parseDurationTextToMs,
   parseLocalUri,
 } from "../core/matching";
 import {
@@ -352,13 +353,16 @@ async function syncPlaylistMetadata(playlistUri: string): Promise<void> {
   }
 
   const derived = derivePrimaryArtistFromTracks(details.tracks, "");
-  const totalDurationMs = details.tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0);
-  const prevStats = playlistStatsCache.get(canonical);
-  playlistStatsCache.set(canonical, {
-    trackCount: details.tracks.length,
-    totalDurationMs,
-    nativeStatsSnapshot: prevStats?.nativeStatsSnapshot ?? "",
-  });
+  const trackSumMs = details.tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0);
+  const totalDurationMs = trackSumMs > 0 ? trackSumMs : details.totalDurationMs ?? 0;
+  if (details.tracks.length > 0) {
+    const prevStats = playlistStatsCache.get(canonical);
+    playlistStatsCache.set(canonical, {
+      trackCount: details.tracks.length,
+      totalDurationMs,
+      nativeStatsSnapshot: prevStats?.nativeStatsSnapshot ?? "",
+    });
+  }
 
   const needsUpdate =
     (details.name && cfg.cachedName !== details.name) ||
@@ -755,6 +759,65 @@ function normalizeFallbackAlbumStats(raw: string): string {
     .trim();
 }
 
+function parseExpectedTrackCount(raw: string): number {
+  const m = raw.match(/\b(\d+)\s+(?:items?|songs?|tracks?)\b/i);
+  return m ? Number.parseInt(m[1], 10) || 0 : 0;
+}
+
+/**
+ * Sums exact track durations directly from rendered tracklist rows whenever
+ * every song of the album is present in the DOM (e.g. a 19-song album).
+ * Never returns a partial sum for large virtualized playlists.
+ */
+function computeDomTracklistStats(
+  nativeStatsRaw: string
+): { trackCount: number; totalDurationMs: number } | null {
+  const expectedCount = parseExpectedTrackCount(nativeStatsRaw);
+  const rows = getVisibleTrackRows();
+  if (expectedCount <= 0 || rows.length !== expectedCount) return null;
+
+  let totalMs = 0;
+  let parsedRows = 0;
+
+  for (const row of rows) {
+    let rowMs = 0;
+
+    // Scan cells in reverse (duration column is always the rightmost column)
+    const cells = Array.from(row.querySelectorAll<HTMLElement>('[role="gridcell"], [aria-colindex]'));
+    for (let i = cells.length - 1; i >= 0 && rowMs === 0; i--) {
+      const cell = cells[i];
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      let node: Text | null;
+      while ((node = walker.nextNode() as Text | null)) {
+        const ms = parseDurationTextToMs(node.nodeValue ?? "");
+        if (ms > 0) {
+          rowMs = ms;
+          break;
+        }
+      }
+    }
+
+    // Fallback: decode duration directly from local URI (`spotify:local:...:durationSec`)
+    if (rowMs === 0) {
+      const uri = getRowItemUri(row);
+      const parsed = uri ? parseLocalUri(uri) : null;
+      if (parsed?.durationSec && parsed.durationSec > 0) {
+        rowMs = parsed.durationSec * 1000;
+      }
+    }
+
+    if (rowMs > 0) {
+      totalMs += rowMs;
+      parsedRows++;
+    }
+  }
+
+  if (parsedRows === rows.length && totalMs > 0) {
+    return { trackCount: rows.length, totalDurationMs: totalMs };
+  }
+  return null;
+}
+
 function refreshPlaylistHeaderStats(playlistUri: string, nativeStatsSnapshot: string): void {
   if (inFlightPlaylistStats.has(playlistUri)) return;
   inFlightPlaylistStats.add(playlistUri);
@@ -764,12 +827,15 @@ function refreshPlaylistHeaderStats(playlistUri: string, nativeStatsSnapshot: st
       const details = await fetchPlaylistDetails(playlistUri);
       if (!details) return;
 
-      const totalDurationMs = details.tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0);
-      playlistStatsCache.set(playlistUri, {
-        trackCount: details.tracks.length,
-        totalDurationMs,
-        nativeStatsSnapshot,
-      });
+      const trackSumMs = details.tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0);
+      const totalDurationMs = trackSumMs > 0 ? trackSumMs : details.totalDurationMs ?? 0;
+      if (details.tracks.length > 0) {
+        playlistStatsCache.set(playlistUri, {
+          trackCount: details.tracks.length,
+          totalDurationMs,
+          nativeStatsSnapshot,
+        });
+      }
 
       const cfg = store.getAlbumConfig(playlistUri);
       const derived = derivePrimaryArtistFromTracks(details.tracks, "");
@@ -971,8 +1037,17 @@ function enhancePlaylistHeader(playlistUri: string): void {
     : [];
   const avatarUrl = resolvedArtist?.avatarUrl ?? "";
 
-  const statsText = cachedStats
-    ? formatAlbumStats(cachedStats.trackCount, cachedStats.totalDurationMs)
+  const domStats = computeDomTracklistStats(nativeStatsRaw);
+  const effectiveStats =
+    domStats ??
+    (cachedStats && cachedStats.totalDurationMs > 0
+      ? cachedStats
+      : cachedStats && cachedStats.trackCount > 0
+      ? cachedStats
+      : null);
+
+  const statsText = effectiveStats
+    ? formatAlbumStats(effectiveStats.trackCount, effectiveStats.totalDurationMs)
     : normalizeFallbackAlbumStats(nativeStatsRaw);
 
   const renderSignature = [

@@ -137,6 +137,7 @@ export interface UnifiedPlaylistDetails {
   ownerName: string;
   imageUrl: string | null;
   tracks: UnifiedTrack[];
+  totalDurationMs?: number;
   canReorder: boolean;
 }
 

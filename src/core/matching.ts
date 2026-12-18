@@ -198,6 +198,27 @@ export function formatDuration(ms: number): string {
 }
 
 /**
+ * Parses a track duration label like "3:34" or "1:02:05" into milliseconds.
+ * Returns 0 if the string is not a valid timestamp.
+ */
+export function parseDurationTextToMs(text: string): number {
+  const trimmed = text.trim();
+  const match = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) return 0;
+  if (match[3] !== undefined) {
+    const hours = Number.parseInt(match[1], 10);
+    const mins = Number.parseInt(match[2], 10);
+    const secs = Number.parseInt(match[3], 10);
+    if (mins >= 60 || secs >= 60) return 0;
+    return (hours * 3600 + mins * 60 + secs) * 1000;
+  }
+  const mins = Number.parseInt(match[1], 10);
+  const secs = Number.parseInt(match[2], 10);
+  if (secs >= 60) return 0;
+  return (mins * 60 + secs) * 1000;
+}
+
+/**
  * Formats total album duration into human readable form (e.g. "42 min 18 sec" or "1 hr 12 min").
  */
 export function formatTotalDuration(totalMs: number): string {

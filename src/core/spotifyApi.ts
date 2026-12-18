@@ -9,6 +9,7 @@ import {
 } from "./matching";
 import type {
   LibraryItemKind,
+  ParsedLocalUri,
   UnifiedAlbumCard,
   UnifiedLibraryItem,
   UnifiedPlaylistDetails,
@@ -546,11 +547,50 @@ export async function fetchUserPlaylists(): Promise<PlaylistSummary[]> {
   return collected;
 }
 
+function pickPositiveNumber(...values: unknown[]): number {
+  for (const v of values) {
+    const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 0;
+}
+
+function extractTrackDurationMs(
+  rawItem: any,
+  item: any,
+  parsedLocal: ParsedLocalUri | null
+): number {
+  const ms = pickPositiveNumber(
+    item?.duration?.milliseconds,
+    typeof item?.duration === "number" ? item.duration : 0,
+    item?.duration_ms,
+    item?.trackDuration?.milliseconds,
+    item?.trackMetadata?.duration,
+    rawItem?.duration?.milliseconds,
+    typeof rawItem?.duration === "number" ? rawItem.duration : 0,
+    rawItem?.duration_ms,
+    rawItem?.trackDuration?.milliseconds
+  );
+  if (ms > 0) return ms;
+
+  // Internal endpoints (e.g. sp://core-playlist) may expose duration in seconds via `length`
+  const rawLength = pickPositiveNumber(item?.length, rawItem?.length);
+  if (rawLength > 0) {
+    return rawLength > 10000 ? rawLength : rawLength * 1000;
+  }
+
+  if (parsedLocal?.durationSec && parsedLocal.durationSec > 0) {
+    return parsedLocal.durationSec * 1000;
+  }
+
+  return 0;
+}
+
 function normalizeTrackItem(rawItem: any, index: number): UnifiedTrack | null {
   const item = rawItem?.item ?? rawItem?.track ?? rawItem;
   if (!item) return null;
 
-  const uri: string = item.uri ?? rawItem?.uri ?? "";
+  const uri: string = item.uri ?? item.link ?? rawItem?.uri ?? rawItem?.link ?? "";
   if (!uri) return null;
 
   const isLocal = Boolean(item.isLocal ?? rawItem?.is_local ?? isLocalTrackUri(uri));
@@ -574,12 +614,10 @@ function normalizeTrackItem(rawItem: any, index: number): UnifiedTrack | null {
       ? String(item.album.uri)
       : null;
 
-  const durationMs =
-    Number(item.duration?.milliseconds ?? item.duration_ms ?? (parsedLocal?.durationSec ?? 0) * 1000) ||
-    0;
+  const durationMs = extractTrackDurationMs(rawItem, item, parsedLocal);
 
   return {
-    uid: String(rawItem?.uid ?? item?.uid ?? `${uri}::${index}`),
+    uid: String(rawItem?.uid ?? rawItem?.rowId ?? item?.uid ?? `${uri}::${index}`),
     uri,
     name: String(item.name ?? parsedLocal?.track ?? "Unknown Track"),
     artists,
@@ -592,8 +630,28 @@ function normalizeTrackItem(rawItem: any, index: number): UnifiedTrack | null {
   };
 }
 
+function computeTotalDurationMs(tracks: UnifiedTrack[], meta?: any): number {
+  const trackSum = tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0);
+  if (trackSum > 0) return trackSum;
+
+  const metaMs = pickPositiveNumber(
+    meta?.duration?.milliseconds,
+    typeof meta?.duration === "number" ? meta.duration : 0,
+    meta?.duration_ms
+  );
+  if (metaMs > 0) {
+    // Some internal endpoints store duration in seconds rather than ms
+    return metaMs < 100000 && tracks.length > 0 && metaMs / tracks.length < 3600
+      ? metaMs * 1000
+      : metaMs;
+  }
+  return 0;
+}
+
 /**
  * Fetches full playlist metadata + tracks (including local files with their UIDs for reordering).
+ * Tries multiple PlaylistAPI call shapes, Spotify's internal `sp://core-playlist` store,
+ * and Web API fallbacks independently so Spotify 1.2.x & 1.3.x builds always resolve tracks & durations.
  */
 export async function fetchPlaylistDetails(
   playlistUri: string
@@ -604,75 +662,144 @@ export async function fetchPlaylistDetails(
 
   const playlistApi = Spicetify.Platform?.PlaylistAPI;
 
-  try {
-    if (playlistApi?.getPlaylist) {
-      const data = await playlistApi.getPlaylist(canonical, {}, { limit: 500, offset: 0 });
-      const meta = data?.metadata ?? data ?? {};
-      const contents = data?.contents ?? {};
-      const rawItems: any[] = contents?.items ?? [];
-      const tracks = rawItems
-        .map((it, idx) => normalizeTrackItem(it, idx))
-        .filter((t): t is UnifiedTrack => t !== null);
-
-      return {
-        uri: canonical,
-        id,
-        name: meta.name ?? "Untitled Album",
-        description: meta.description ?? "",
-        ownerName: meta.owner?.name ?? meta.owner?.displayName ?? "",
-        imageUrl: pickImageUrl(meta.images),
-        tracks,
-        canReorder: meta.canAdd !== false,
-      };
-    }
-
-    if (playlistApi?.getContents) {
-      const [meta, contents] = await Promise.all([
-        playlistApi.getMetadata ? playlistApi.getMetadata(canonical) : Promise.resolve({}),
-        playlistApi.getContents(canonical, { limit: 500, offset: 0 }),
-      ]);
-      const rawItems: any[] = contents?.items ?? [];
-      const tracks = rawItems
-        .map((it, idx) => normalizeTrackItem(it, idx))
-        .filter((t): t is UnifiedTrack => t !== null);
-
-      return {
-        uri: canonical,
-        id,
-        name: meta?.name ?? "Untitled Album",
-        description: meta?.description ?? "",
-        ownerName: meta?.owner?.name ?? "",
-        imageUrl: pickImageUrl(meta?.images),
-        tracks,
-        canReorder: meta?.canAdd !== false,
-      };
-    }
-  } catch (err) {
-    console.warn("[Local Files +] PlaylistAPI fetch failed, trying CosmosAsync:", err);
-  }
-
-  // Fallback via CosmosAsync Web API
-  try {
-    const pl = await Spicetify.CosmosAsync.get(`https://api.spotify.com/v1/playlists/${id}`);
-    const rawItems: any[] = pl?.tracks?.items ?? [];
+  const buildDetails = (
+    rawItems: any[],
+    meta: any,
+    canReorderFallback = true
+  ): UnifiedPlaylistDetails => {
     const tracks = rawItems
       .map((it, idx) => normalizeTrackItem(it, idx))
       .filter((t): t is UnifiedTrack => t !== null);
-
     return {
       uri: canonical,
       id,
-      name: pl?.name ?? "Untitled Album",
-      description: pl?.description ?? "",
-      ownerName: pl?.owner?.display_name ?? "",
-      imageUrl: pickImageUrl(pl?.images),
+      name: meta?.name ?? meta?.attributes?.name ?? "Untitled Album",
+      description: meta?.description ?? meta?.attributes?.description ?? "",
+      ownerName: meta?.owner?.name ?? meta?.owner?.displayName ?? meta?.owner?.display_name ?? "",
+      imageUrl: pickImageUrl(meta?.images),
       tracks,
-      canReorder: true,
+      totalDurationMs: computeTotalDurationMs(tracks, meta),
+      canReorder: meta?.canAdd !== false ? canReorderFallback : false,
     };
-  } catch (err) {
-    console.error("[Local Files +] Failed to load playlist details:", err);
-    return null;
+  };
+
+  // Strategy 1: PlaylistAPI.getPlaylist (try parameterized form first, then 1-arg form)
+  if (playlistApi?.getPlaylist) {
+    const getPlaylistAttempts: Array<() => Promise<any>> = [
+      () => playlistApi.getPlaylist!(canonical, {}, { limit: 500, offset: 0 }),
+      () => playlistApi.getPlaylist!(canonical),
+    ];
+
+    for (const attempt of getPlaylistAttempts) {
+      try {
+        const data = await attempt();
+        const meta = data?.metadata ?? data ?? {};
+        const contents = data?.contents ?? {};
+        const rawItems: any[] = Array.isArray(contents?.items) ? [...contents.items] : [];
+        const totalLength = Number(contents?.totalLength ?? meta?.totalLength ?? 0) || 0;
+
+        // Paginate if Spotify capped the initial page size below the playlist's total length
+        if (
+          playlistApi.getContents &&
+          rawItems.length > 0 &&
+          totalLength > rawItems.length
+        ) {
+          let offset = rawItems.length;
+          while (offset < totalLength && offset < 2000) {
+            try {
+              const page = await playlistApi.getContents(canonical, { limit: 500, offset });
+              const nextItems: any[] = page?.items ?? [];
+              if (nextItems.length === 0) break;
+              rawItems.push(...nextItems);
+              offset += nextItems.length;
+            } catch {
+              break;
+            }
+          }
+        }
+
+        if (rawItems.length > 0 || totalLength === 0) {
+          return buildDetails(rawItems, meta);
+        }
+      } catch (err) {
+        console.debug("[Local Files +] PlaylistAPI.getPlaylist attempt failed:", err);
+      }
+    }
   }
+
+  // Strategy 2: PlaylistAPI.getContents + optional getMetadata
+  if (playlistApi?.getContents) {
+    const getContentsAttempts: Array<() => Promise<any>> = [
+      () => playlistApi.getContents!(canonical, { limit: 500, offset: 0 }),
+      () => playlistApi.getContents!(canonical),
+    ];
+
+    let meta: any = {};
+    if (playlistApi.getMetadata) {
+      try {
+        meta = (await playlistApi.getMetadata(canonical)) ?? {};
+      } catch {
+        meta = {};
+      }
+    }
+
+    for (const attempt of getContentsAttempts) {
+      try {
+        const contents = await attempt();
+        const rawItems: any[] = Array.isArray(contents?.items) ? [...contents.items] : [];
+        const totalLength = Number(contents?.totalLength ?? meta?.totalLength ?? 0) || 0;
+        if (rawItems.length > 0 || totalLength === 0) {
+          return buildDetails(rawItems, meta);
+        }
+      } catch (err) {
+        console.debug("[Local Files +] PlaylistAPI.getContents attempt failed:", err);
+      }
+    }
+  }
+
+  // Strategy 3: Internal desktop Hermes store (`sp://core-playlist/v1/playlist/...`)
+  try {
+    const coreRes = await Spicetify.CosmosAsync.get(
+      `sp://core-playlist/v1/playlist/${canonical}`
+    );
+    const rawItems: any[] = Array.isArray(coreRes?.items) ? coreRes.items : [];
+    if (rawItems.length > 0 || coreRes?.playlist) {
+      return buildDetails(rawItems, coreRes?.playlist ?? coreRes);
+    }
+  } catch (err) {
+    console.debug("[Local Files +] sp://core-playlist fetch failed:", err);
+  }
+
+  // Strategy 4: Fallback via CosmosAsync Web API
+  const webUrl = `https://api.spotify.com/v1/playlists/${id}`;
+  try {
+    const pl = await Spicetify.CosmosAsync.get(webUrl);
+    if (pl && !pl.error) {
+      const rawItems: any[] = pl?.tracks?.items ?? [];
+      return buildDetails(rawItems, pl);
+    }
+  } catch (err) {
+    console.debug("[Local Files +] CosmosAsync playlist fetch failed:", err);
+  }
+
+  // Strategy 5: Direct fetch with live OAuth token
+  try {
+    const token = await getSpotifyAccessToken();
+    if (token) {
+      const resp = await fetch(webUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (resp.ok) {
+        const pl = await resp.json();
+        const rawItems: any[] = pl?.tracks?.items ?? [];
+        return buildDetails(rawItems, pl);
+      }
+    }
+  } catch (err) {
+    console.debug("[Local Files +] Token playlist fetch failed:", err);
+  }
+
+  return null;
 }
 
 /**
