@@ -183,18 +183,18 @@ const EXT_CSS = `
 }
 
 .lfp-ext-back-to-albums {
-  position: sticky;
-  top: 16px;
+  position: absolute;
+  top: 14px;
   left: 24px;
   z-index: 40;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin: 14px 0 -46px 24px;
+  margin: 0;
   padding: 7px 14px;
   border: none;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.52);
+  background: rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(8px);
   color: var(--spice-text, #ffffff);
   font-size: 13px;
@@ -1084,6 +1084,9 @@ function updateBackToAlbumsButton(): void {
     Spicetify.Platform.History.push("/local-files-plus");
   });
 
+  if (getComputedStyle(host).position === "static") {
+    host.style.position = "relative";
+  }
   host.insertBefore(btn, host.firstChild);
 }
 
