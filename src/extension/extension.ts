@@ -77,6 +77,12 @@ const EXT_CSS = `
   background: rgba(0, 0, 0, 0.78);
   transform: scale(1.03);
 }
+
+/* Hide track numbers on regular playlists; show them only when marked as an Album */
+body.lfp-hide-playlist-numbers .Root__main-view [role="columnheader"][aria-colindex="1"],
+body.lfp-hide-playlist-numbers .Root__main-view [data-lfp-track-num="true"] {
+  visibility: hidden !important;
+}
 `;
 
 function injectExtensionStyles(): void {
@@ -680,14 +686,27 @@ function setElementExplicitBadge(targetEl: HTMLElement, show: boolean): void {
 }
 
 /**
+ * Toggles track numbering visibility: regular playlists hide numbers,
+ * while playlists marked as Custom Albums (and native Spotify Albums) show 1, 2, 3...
+ */
+function updatePlaylistNumberingVisibility(): void {
+  const playlistUri = getCurrentPlaylistUriFromPath();
+  const isNormalPlaylist = Boolean(playlistUri && !store.isCustomAlbum(playlistUri));
+  document.body.classList.toggle("lfp-hide-playlist-numbers", isNormalPlaylist);
+}
+
+/**
  * Enhances all currently rendered track rows on Playlist pages and Local Files pages:
- * 1. Injects Explicit (E) badges directly inline before the artist name.
- * 2. Turns exact-matching local file artist & album text into clickable Spotify links.
+ * 1. Marks numeric index spans in column 1 so regular playlists hide numbers cleanly.
+ * 2. Injects Explicit (E) badges directly inline before the artist name.
+ * 3. Turns exact-matching local file artist & album text into clickable Spotify links.
  */
 function enhanceVisibleTrackRows(): void {
   const settings = store.getState().settings;
   const playlistUri = getCurrentPlaylistUriFromPath();
   const onLocalFiles = isLocalFilesPage();
+
+  updatePlaylistNumberingVisibility();
 
   if (!playlistUri && !onLocalFiles) return;
 
@@ -703,6 +722,22 @@ function enhanceVisibleTrackRows(): void {
   const rows = document.querySelectorAll<HTMLElement>('[data-testid="tracklist-row"]');
 
   for (const row of rows) {
+    // --- 0. Tag pure numeric track index elements in col 1 (never touches play button or playing icon) ---
+    if (playlistUri) {
+      const col1 = row.querySelector<HTMLElement>('[aria-colindex="1"]');
+      if (col1) {
+        const walker = document.createTreeWalker(col1, NodeFilter.SHOW_TEXT);
+        let tNode: Text | null;
+        while ((tNode = walker.nextNode() as Text | null)) {
+          const val = (tNode.nodeValue ?? "").trim();
+          const parent = tNode.parentElement;
+          if (parent && !parent.closest("button") && /^\d+$/.test(val)) {
+            parent.dataset.lfpTrackNum = "true";
+          }
+        }
+      }
+    }
+
     const artistEl = findRowArtistElement(row);
     if (!artistEl) continue;
 
@@ -733,9 +768,8 @@ function enhanceVisibleTrackRows(): void {
 }
 
 /**
- * Enhances the bottom-left Now Playing bar:
- * 1. Shows the Explicit (E) badge if the currently playing track or its playlist is marked explicit.
- * 2. Turns exact-matching local file artist text into clickable Spotify artist links.
+ * Enhances the bottom-left Now Playing bar with exact-match local file artist links
+ * (without adding an Explicit E badge in the bottom-left player).
  */
 function enhanceNowPlayingBar(): void {
   const settings = store.getState().settings;
@@ -770,26 +804,12 @@ function enhanceNowPlayingBar(): void {
 
   if (!subtitleContainer) return;
 
-  if (!item?.uri) {
-    setElementExplicitBadge(subtitleContainer, false);
-    return;
-  }
+  // Never show an injected E badge in the bottom-left Now Playing bar
+  setElementExplicitBadge(subtitleContainer, false);
 
-  // 1. Explicit (E) badge check (per-track override OR active playlist explicit OR track belongs to an explicit playlist)
-  const contextUri = playerData?.context?.uri ?? null;
-  const isExplicitFromStore =
-    store.isTrackExplicit(item.uri, contextUri, false) ||
-    explicitPlaylistTrackUris.has(item.uri);
-  const hasNativeExplicit = Boolean(
-    widget.querySelector('[aria-label="Explicit"]:not([data-lfp-explicit-badge])')
-  );
+  if (!item?.uri) return;
 
-  setElementExplicitBadge(
-    subtitleContainer,
-    settings.enableNativePlaylistEnhancements && isExplicitFromStore && !hasNativeExplicit
-  );
-
-  // 2. Exact-match artist linking for local files in the bottom-left Now Playing bar
+  // Exact-match artist linking for local files in the bottom-left Now Playing bar
   if (!settings.enableLocalLinks) return;
   if (!isLocalTrackUri(item.uri)) return;
 
