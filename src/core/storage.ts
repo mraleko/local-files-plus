@@ -232,7 +232,7 @@ export class LocalFilesPlusStore {
     const state = this.getState();
     const existing = state.albums[canonical] ?? {
       playlistUri: canonical,
-      isAlbum: true,
+      isAlbum: false,
       isExplicit: false,
       createdAt: Date.now(),
     };

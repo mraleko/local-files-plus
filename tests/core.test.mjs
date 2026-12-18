@@ -167,6 +167,14 @@ test("LocalFilesPlusStore handles custom albums, explicit propagation, overrides
   assert.equal(store.isPlaylistExplicit(plUri), false);
   assert.equal(store.isTrackExplicit(localTrack, plUri, false), false);
 
+  // Marking a regular playlist explicit must NOT turn it into an album
+  const regularPlUri = "spotify:playlist:1111111111111111111111";
+  store.updateCustomAlbum(regularPlUri, { isExplicit: true });
+  assert.equal(store.isPlaylistExplicit(regularPlUri), true);
+  assert.equal(store.isCustomAlbum(regularPlUri), false);
+  store.updateCustomAlbum(regularPlUri, { isExplicit: false });
+  assert.equal(store.getAlbumConfig(regularPlUri), null);
+
   // Mark as album
   assert.equal(store.toggleCustomAlbum(plUri, { customArtist: "Destroy Lonely", releaseYear: "2022" }), true);
   assert.equal(store.isCustomAlbum(plUri), true);
