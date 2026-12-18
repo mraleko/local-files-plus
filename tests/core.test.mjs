@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   findExactAlbumMatch,
   findExactArtistMatch,
+  formatAlbumStats,
   formatDuration,
   formatTotalDuration,
   normalizeExact,
@@ -144,7 +145,12 @@ test("duration formatters produce clean album & track timestamps", () => {
   assert.equal(formatDuration(204000), "3:24");
   assert.equal(formatDuration(65000), "1:05");
   assert.equal(formatTotalDuration(3720000), "1 hr 2 min");
+  assert.equal(formatTotalDuration(3600000), "1 hr");
   assert.equal(formatTotalDuration(1525000), "25 min 25 sec");
+  assert.equal(formatTotalDuration(3180000), "53 min");
+  assert.equal(formatAlbumStats(17, (36 * 60 + 25) * 1000), "17 songs, 36 min 25 sec");
+  assert.equal(formatAlbumStats(1, 195000), "1 song, 3 min 15 sec");
+  assert.equal(formatAlbumStats(0, 0), "0 songs");
 });
 
 test("LocalFilesPlusStore handles custom albums, explicit propagation, overrides, and JSON backup", () => {
@@ -177,9 +183,17 @@ test("LocalFilesPlusStore handles custom albums, explicit propagation, overrides
   assert.equal(restored.getAlbumConfig(plUri)?.customArtist, "Destroy Lonely");
   assert.equal(restored.isTrackExplicit(localTrack, plUri, false), false);
 
-  // Link cache TTL works
-  restored.setCachedLink("artist:destroy lonely", "spotify:artist:123", "Destroy Lonely", 1000);
-  assert.equal(restored.getCachedLink("artist:destroy lonely", 2000)?.uri, "spotify:artist:123");
+  // Link cache TTL & optional artist avatar URL work
+  restored.setCachedLink(
+    "artist:destroy lonely",
+    "spotify:artist:123",
+    "Destroy Lonely",
+    1000,
+    "https://i.scdn.co/image/abc123"
+  );
+  const cachedArtist = restored.getCachedLink("artist:destroy lonely", 2000);
+  assert.equal(cachedArtist?.uri, "spotify:artist:123");
+  assert.equal(cachedArtist?.imageUrl, "https://i.scdn.co/image/abc123");
   assert.equal(
     restored.getCachedLink("artist:destroy lonely", 1000 + 8 * 24 * 60 * 60 * 1000),
     null

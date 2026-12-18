@@ -136,9 +136,38 @@ function pickImageUrl(images: any): string | null {
   }
   const single = normalizeImageUrl(images?.url);
   if (single) return single;
+  const fromSources = normalizeImageUrl(images?.sources?.[0]?.url);
+  if (fromSources) return fromSources;
   const nested = normalizeImageUrl(images?.items?.[0]?.sources?.[0]?.url);
   if (nested) return nested;
   return null;
+}
+
+function pickArtistAvatarFromNode(node: any): string | null {
+  if (!node || typeof node !== "object") return null;
+  const sources =
+    node?.visuals?.avatarImage?.sources ??
+    node?.avatarImage?.sources ??
+    node?.images?.sources ??
+    (Array.isArray(node?.images) ? node.images : null);
+
+  if (Array.isArray(sources) && sources.length > 0) {
+    const valid = sources
+      .map((s: any) => ({
+        url: normalizeImageUrl(typeof s === "string" ? s : s?.url),
+        width: Number(s?.width ?? 0) || 0,
+      }))
+      .filter((s): s is { url: string; width: number } => Boolean(s.url));
+    if (valid.length > 0) {
+      const compact = valid
+        .filter((s) => s.width >= 48 && s.width <= 320)
+        .sort((a, b) => a.width - b.width);
+      if (compact.length > 0) return compact[0].url;
+      return valid[0].url;
+    }
+  }
+
+  return pickImageUrl(node?.visuals?.avatarImage ?? node?.avatarImage ?? node?.images);
 }
 
 function extractYear(dateStr: unknown): string {
@@ -763,38 +792,46 @@ async function getSpotifyAccessToken(): Promise<string | null> {
 }
 
 /**
- * Recursively collects Spotify artist nodes from any GraphQL search response shape.
+ * Recursively collects Spotify artist nodes from any GraphQL search response shape,
+ * also capturing avatar image URLs when present on full artist result nodes.
  */
 function extractGraphQLArtists(
   node: any,
   out: ArtistCandidate[],
-  seen: Set<string>,
+  byUri: Map<string, ArtistCandidate>,
   depth = 0
 ): void {
   if (!node || typeof node !== "object" || depth > 18) return;
   if (Array.isArray(node)) {
-    for (const item of node) extractGraphQLArtists(item, out, seen, depth + 1);
+    for (const item of node) extractGraphQLArtists(item, out, byUri, depth + 1);
     return;
   }
 
   const uri = typeof node.uri === "string" ? node.uri : "";
-  if (uri.startsWith("spotify:artist:") && !seen.has(uri)) {
+  if (uri.startsWith("spotify:artist:")) {
     const name =
       typeof node.profile?.name === "string"
         ? node.profile.name
         : typeof node.name === "string"
         ? node.name
         : "";
-    if (name) {
-      seen.add(uri);
-      out.push({ name, uri });
+    const imageUrl = pickArtistAvatarFromNode(node);
+    const existing = byUri.get(uri);
+    if (existing) {
+      if (!existing.imageUrl && imageUrl) {
+        existing.imageUrl = imageUrl;
+      }
+    } else if (name) {
+      const candidate: ArtistCandidate = imageUrl ? { name, uri, imageUrl } : { name, uri };
+      byUri.set(uri, candidate);
+      out.push(candidate);
     }
   }
 
   for (const key of Object.keys(node)) {
     const val = node[key];
     if (val && typeof val === "object") {
-      extractGraphQLArtists(val, out, seen, depth + 1);
+      extractGraphQLArtists(val, out, byUri, depth + 1);
     }
   }
 }
@@ -935,13 +972,19 @@ export async function searchArtistCandidates(
   if (!trimmed) return { ok: true, candidates: [] };
 
   const allCandidates: ArtistCandidate[] = [];
-  const seenUris = new Set<string>();
+  const byUri = new Map<string, ArtistCandidate>();
   let anySucceeded = false;
 
   const mergeAndCheckExact = (incoming: ArtistCandidate[]): boolean => {
     for (const c of incoming) {
-      if (c.uri && c.name && !seenUris.has(c.uri)) {
-        seenUris.add(c.uri);
+      if (!c.uri || !c.name) continue;
+      const existing = byUri.get(c.uri);
+      if (existing) {
+        if (!existing.imageUrl && c.imageUrl) {
+          existing.imageUrl = c.imageUrl;
+        }
+      } else {
+        byUri.set(c.uri, c);
         allCandidates.push(c);
       }
     }
@@ -955,7 +998,7 @@ export async function searchArtistCandidates(
       if (res?.data) {
         anySucceeded = true;
         const found: ArtistCandidate[] = [];
-        extractGraphQLArtists(res.data, found, new Set());
+        extractGraphQLArtists(res.data, found, new Map());
         if (mergeAndCheckExact(found)) {
           return { ok: true, candidates: allCandidates };
         }
@@ -976,7 +1019,12 @@ export async function searchArtistCandidates(
       const items: any[] = res.artists.items ?? [];
       const found = items
         .filter((a) => a?.name && a?.uri)
-        .map((a) => ({ name: String(a.name), uri: String(a.uri) }));
+        .map((a): ArtistCandidate => {
+          const imageUrl = pickArtistAvatarFromNode(a);
+          return imageUrl
+            ? { name: String(a.name), uri: String(a.uri), imageUrl }
+            : { name: String(a.name), uri: String(a.uri) };
+        });
       if (mergeAndCheckExact(found)) {
         return { ok: true, candidates: allCandidates };
       }
@@ -998,7 +1046,12 @@ export async function searchArtistCandidates(
         const items: any[] = res?.artists?.items ?? [];
         const found = items
           .filter((a) => a?.name && a?.uri)
-          .map((a) => ({ name: String(a.name), uri: String(a.uri) }));
+          .map((a): ArtistCandidate => {
+            const imageUrl = pickArtistAvatarFromNode(a);
+            return imageUrl
+              ? { name: String(a.name), uri: String(a.uri), imageUrl }
+              : { name: String(a.name), uri: String(a.uri) };
+          });
         mergeAndCheckExact(found);
       }
     }
@@ -1007,6 +1060,83 @@ export async function searchArtistCandidates(
   }
 
   return { ok: anySucceeded, candidates: allCandidates };
+}
+
+/**
+ * Fetches an artist's circular profile avatar URL from Spotify given their canonical URI
+ * (used for custom album headers so the artist avatar matches native Spotify albums).
+ */
+export async function fetchArtistAvatarUrl(
+  artistUri: string,
+  artistName?: string
+): Promise<string | null> {
+  if (!artistUri || !artistUri.startsWith("spotify:artist:")) return null;
+  const artistId = extractIdFromUri(artistUri);
+
+  // Strategy 1: Internal GraphQL artist overview / minimal query
+  const defs = Spicetify.GraphQL?.Definitions;
+  if (defs) {
+    for (const key of ["queryArtistOverview", "fetchArtistOverview", "queryArtistMinimal"]) {
+      const def = defs[key];
+      if (!def) continue;
+      try {
+        const res = await runGraphQLQuery(def, {
+          uri: artistUri,
+          locale: "",
+          includePrerelease: false,
+        });
+        const union = res?.data?.artistUnion ?? res?.data?.artist;
+        const fromUnion = pickArtistAvatarFromNode(union);
+        if (fromUnion) return fromUnion;
+      } catch {
+        // Try next strategy
+      }
+    }
+  }
+
+  // Strategy 2: GraphQL artist search by exact name (returns visuals.avatarImage.sources on desktop)
+  if (artistName?.trim()) {
+    try {
+      const { candidates } = await searchArtistCandidates(artistName);
+      const exactByUri = candidates.find((c) => c.uri === artistUri && c.imageUrl);
+      if (exactByUri?.imageUrl) return exactByUri.imageUrl;
+      const exactByName = findExactArtistMatch(artistName, candidates);
+      if (exactByName?.imageUrl) return exactByName.imageUrl;
+    } catch {
+      // Try next strategy
+    }
+  }
+
+  // Strategy 3: CosmosAsync Web API GET /v1/artists/:id
+  if (artistId) {
+    const url = `https://api.spotify.com/v1/artists/${artistId}`;
+    try {
+      const res = await Spicetify.CosmosAsync.get(url);
+      const img = pickArtistAvatarFromNode(res);
+      if (img) return img;
+    } catch {
+      // Try next strategy
+    }
+
+    // Strategy 4: Direct fetch with desktop client's live OAuth token
+    try {
+      const token = await getSpotifyAccessToken();
+      if (token) {
+        const resp = await fetch(url, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (resp.ok) {
+          const res = await resp.json();
+          const img = pickArtistAvatarFromNode(res);
+          if (img) return img;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  return null;
 }
 
 /**

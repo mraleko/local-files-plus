@@ -1,7 +1,13 @@
-import { normalizeExact, normalizePlaylistUri, parseLocalUri } from "../core/matching";
+import {
+  formatAlbumStats,
+  normalizeExact,
+  normalizePlaylistUri,
+  parseLocalUri,
+} from "../core/matching";
 import {
   resolveAlbumExact,
   resolveAlbumExactWithStatus,
+  resolveArtistAvatar,
   resolveArtistSegments,
   resolveArtistSegmentsWithStatus,
 } from "../core/resolver";
@@ -13,7 +19,7 @@ import {
   waitForSpicetify,
 } from "../core/spotifyApi";
 import { store } from "../core/storage";
-import type { CustomAlbumConfig } from "../core/types";
+import type { ArtistSegment, CustomAlbumConfig } from "../core/types";
 
 const EXT_STYLE_ID = "lfp-ext-styles";
 const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
@@ -25,6 +31,22 @@ const sidebarOriginalText = new WeakMap<Text, string>();
 // Tracks elements currently awaiting an async exact-match lookup so failed startup lookups can retry
 const inFlightArtistEls = new WeakSet<HTMLElement>();
 const inFlightAlbumEls = new WeakSet<HTMLElement>();
+// In-memory exact playlist stats (track count & total duration with seconds) for Custom Album headers
+interface CachedPlaylistStats {
+  trackCount: number;
+  totalDurationMs: number;
+  nativeStatsSnapshot: string;
+}
+const playlistStatsCache = new Map<string, CachedPlaylistStats>();
+const inFlightPlaylistStats = new Set<string>();
+// In-memory resolved header artist segments & avatar URLs keyed by normalized artist string
+interface ResolvedHeaderArtist {
+  segments: ArtistSegment[];
+  avatarUrl: string | null;
+}
+const headerArtistCache = new Map<string, ResolvedHeaderArtist>();
+const inFlightHeaderArtists = new Set<string>();
+let triggerEnhance: () => void = () => {};
 // Cached native Spotify explicit badge style/SVG sampled at runtime for 1:1 visual parity
 let nativeExplicitSynced = false;
 let nativeExplicitSvgHtml: string | null = null;
@@ -200,6 +222,44 @@ const EXT_CSS = `
   border-color: rgba(255, 255, 255, 0.25);
 }
 
+/* Hide native playlist metadata row on Custom Albums without detaching React nodes */
+.lfp-ext-hidden-meta {
+  display: none !important;
+}
+
+/* Native-matching Album header metadata row: [Artist Avatar] Artist Name • 17 songs, 36 min 25 sec */
+.lfp-ext-album-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.lfp-ext-album-meta-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: block;
+  margin-right: 2px;
+}
+
+.lfp-ext-album-meta-artist {
+  font-weight: 700;
+  color: var(--spice-text, #ffffff);
+}
+
+.lfp-ext-album-meta-dot,
+.lfp-ext-album-meta-stats {
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.7);
+}
+
 /* Hide track numbers on regular playlists; show them only when marked as an Album */
 body.lfp-hide-playlist-numbers .Root__main-view [role="columnheader"][aria-colindex="1"],
 body.lfp-hide-playlist-numbers #main-view [role="columnheader"][aria-colindex="1"],
@@ -292,6 +352,14 @@ async function syncPlaylistMetadata(playlistUri: string): Promise<void> {
   }
 
   const derived = derivePrimaryArtistFromTracks(details.tracks, "");
+  const totalDurationMs = details.tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0);
+  const prevStats = playlistStatsCache.get(canonical);
+  playlistStatsCache.set(canonical, {
+    trackCount: details.tracks.length,
+    totalDurationMs,
+    nativeStatsSnapshot: prevStats?.nativeStatsSnapshot ?? "",
+  });
+
   const needsUpdate =
     (details.name && cfg.cachedName !== details.name) ||
     (derived && cfg.derivedArtist !== derived);
@@ -473,6 +541,7 @@ function setupDelegatedLinkClicks(): void {
         /^clear cache$/i.test((clickedButton.textContent ?? "").trim())
       ) {
         store.clearLinkCache();
+        headerArtistCache.clear();
       }
 
       const linkEl = target?.closest?.("[data-lfp-uri]") as HTMLElement | null;
@@ -547,24 +616,291 @@ function updateBackToAlbumsButton(): void {
 }
 
 /**
- * Updates the native Spotify playlist header to display "Album" when marked as an album.
+ * Locates Spotify's native playlist header metadata row (the horizontal row containing
+ * the collaborator "+", user avatar, creator name, and "19 items, 53 min" stats)
+ * without ever matching the title, description, action bar, or tracklist.
+ */
+function findPlaylistMetadataRow(headerRoot: HTMLElement): HTMLElement | null {
+  const existing = headerRoot.querySelector<HTMLElement>('[data-lfp-native-meta-row="true"]');
+  if (existing && existing.isConnected) return existing;
+
+  const titleEl = headerRoot.querySelector<HTMLElement>('[data-testid="entityTitle"], h1');
+  const tracklist = headerRoot.querySelector<HTMLElement>(
+    '[role="grid"], [data-testid="playlist-tracklist"]'
+  );
+  const isInsideTracklist = (el: HTMLElement | null): boolean =>
+    Boolean(el && tracklist && tracklist.contains(el));
+
+  let anchor: HTMLElement | null = null;
+  const creatorCandidates = headerRoot.querySelectorAll<HTMLElement>(
+    '[data-testid="creator-link"], a[href*="/user/"]'
+  );
+  for (const el of creatorCandidates) {
+    if (isInsideTracklist(el) || el.closest('[data-lfp-album-meta="true"]')) continue;
+    anchor = el;
+    break;
+  }
+
+  if (!anchor) {
+    const legacy = headerRoot.querySelector<HTMLElement>(".main-entityHeader-metaData");
+    if (legacy && !isInsideTracklist(legacy)) {
+      return legacy;
+    }
+  }
+
+  if (!anchor && titleEl) {
+    const headerContainer =
+      (titleEl.closest(
+        ".main-entityHeader-headerText, .main-entityHeader-container"
+      ) as HTMLElement | null) ??
+      titleEl.parentElement?.parentElement ??
+      headerRoot;
+    const walker = document.createTreeWalker(headerContainer, NodeFilter.SHOW_TEXT);
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const val = (node.nodeValue ?? "").trim();
+      if (!val || !/\b\d+\s+(?:items?|songs?)\b/i.test(val)) continue;
+      const parent = node.parentElement;
+      if (!parent || isInsideTracklist(parent) || parent.closest('[data-lfp-album-meta="true"]')) {
+        continue;
+      }
+      anchor = parent;
+      break;
+    }
+  }
+
+  if (!anchor) return null;
+
+  let row: HTMLElement = anchor;
+  while (row.parentElement && row.parentElement !== headerRoot) {
+    const parent = row.parentElement;
+    if (titleEl && parent.contains(titleEl)) break;
+    if (
+      parent.querySelector(
+        '[data-testid="playlist-description"], [data-testid="action-bar-row"]'
+      )
+    ) {
+      break;
+    }
+
+    const cs = getComputedStyle(parent);
+    const isVerticalFlex =
+      (cs.display === "flex" || cs.display === "inline-flex") &&
+      (cs.flexDirection === "column" || cs.flexDirection === "column-reverse");
+    if (isVerticalFlex) break;
+
+    if (parent.classList.contains("main-entityHeader-metaData")) {
+      row = parent;
+      break;
+    }
+
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.height > 0) {
+      let hasElementStackedAbove = false;
+      for (const sib of Array.from(parent.children) as HTMLElement[]) {
+        if (sib === row || sib.dataset.lfpAlbumMeta === "true") continue;
+        const sibRect = sib.getBoundingClientRect();
+        if (sibRect.height === 0 || sibRect.width === 0) continue;
+        if (sibRect.bottom <= rowRect.top + 2) {
+          hasElementStackedAbove = true;
+          break;
+        }
+      }
+      if (hasElementStackedAbove) break;
+    }
+
+    const parentRect = parent.getBoundingClientRect();
+    if (parentRect.height > 72 && parent.children.length > 2) break;
+
+    row = parent;
+  }
+
+  return row;
+}
+
+/**
+ * Extracts raw stats text from Spotify's native playlist metadata row (excluding
+ * the creator link and collaborator buttons) both for change detection and as an
+ * instant fallback before exact playlist track durations finish loading.
+ */
+function extractNativeHeaderStatsRaw(metaRow: HTMLElement): string {
+  const parts: string[] = [];
+  const walker = document.createTreeWalker(metaRow, NodeFilter.SHOW_TEXT);
+  let node: Text | null;
+  while ((node = walker.nextNode() as Text | null)) {
+    const parent = node.parentElement;
+    if (!parent) continue;
+    if (parent.closest('button, [data-testid="creator-link"], a[href*="/user/"]')) continue;
+    const val = (node.nodeValue ?? "").trim();
+    if (val) parts.push(val);
+  }
+  return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+function normalizeFallbackAlbumStats(raw: string): string {
+  if (!raw) return "";
+  const segments = raw
+    .split(/[•·]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const trackSeg =
+    segments.find((s) => /\b\d+\s+(?:items?|songs?|tracks?)\b/i.test(s)) ??
+    segments[segments.length - 1] ??
+    "";
+  return trackSeg
+    .replace(/\bitems\b/gi, "songs")
+    .replace(/\bitem\b/gi, "song")
+    .replace(/\babout\s+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function refreshPlaylistHeaderStats(playlistUri: string, nativeStatsSnapshot: string): void {
+  if (inFlightPlaylistStats.has(playlistUri)) return;
+  inFlightPlaylistStats.add(playlistUri);
+
+  void (async () => {
+    try {
+      const details = await fetchPlaylistDetails(playlistUri);
+      if (!details) return;
+
+      const totalDurationMs = details.tracks.reduce((sum, t) => sum + (t.durationMs || 0), 0);
+      playlistStatsCache.set(playlistUri, {
+        trackCount: details.tracks.length,
+        totalDurationMs,
+        nativeStatsSnapshot,
+      });
+
+      const cfg = store.getAlbumConfig(playlistUri);
+      const derived = derivePrimaryArtistFromTracks(details.tracks, "");
+      if (
+        cfg &&
+        ((details.name && cfg.cachedName !== details.name) ||
+          (derived && cfg.derivedArtist !== derived))
+      ) {
+        store.updateCustomAlbum(playlistUri, {
+          cachedName: details.name || cfg.cachedName,
+          derivedArtist: derived || cfg.derivedArtist,
+        });
+      }
+      triggerEnhance();
+    } finally {
+      inFlightPlaylistStats.delete(playlistUri);
+    }
+  })();
+}
+
+/**
+ * Returns cached exact-match segments + artist avatar URL for the Custom Album header
+ * synchronously when available, and triggers background resolution / avatar backfill otherwise.
+ */
+function getOrResolveHeaderArtist(artistName: string): ResolvedHeaderArtist | null {
+  const trimmed = artistName.trim();
+  const norm = normalizeExact(trimmed);
+  if (!norm) return null;
+
+  const existing = headerArtistCache.get(norm);
+  if (existing) return existing;
+
+  // Synchronous fast path from persistent localStorage link cache
+  const cachedLink = store.getCachedLink(`artist:${norm}`);
+  if (cachedLink?.uri && cachedLink.imageUrl) {
+    const entry: ResolvedHeaderArtist = {
+      segments: [
+        {
+          text: trimmed,
+          uri: cachedLink.uri,
+          imageUrl: cachedLink.imageUrl,
+          separator: "",
+        },
+      ],
+      avatarUrl: cachedLink.imageUrl,
+    };
+    headerArtistCache.set(norm, entry);
+    return entry;
+  }
+
+  if (!inFlightHeaderArtists.has(norm)) {
+    inFlightHeaderArtists.add(norm);
+    void (async () => {
+      try {
+        const res = await resolveArtistSegmentsWithStatus(trimmed);
+        const firstMatched = res.segments.find((s) => Boolean(s.uri)) ?? null;
+        let avatarUrl = firstMatched?.imageUrl ?? null;
+
+        if (res.ok) {
+          headerArtistCache.set(norm, { segments: res.segments, avatarUrl });
+          triggerEnhance();
+        }
+
+        // Backfill avatar URL for older link-cache entries or search backends without visuals
+        if (firstMatched?.uri && !avatarUrl) {
+          avatarUrl = await resolveArtistAvatar(firstMatched.uri, firstMatched.text);
+          const updatedSegments = res.segments.map((s) =>
+            s.uri === firstMatched.uri ? { ...s, imageUrl: avatarUrl } : s
+          );
+          headerArtistCache.set(norm, { segments: updatedSegments, avatarUrl });
+          triggerEnhance();
+        }
+      } finally {
+        inFlightHeaderArtists.delete(norm);
+      }
+    })();
+  }
+
+  if (cachedLink?.uri) {
+    return {
+      segments: [
+        {
+          text: trimmed,
+          uri: cachedLink.uri,
+          imageUrl: null,
+          separator: "",
+        },
+      ],
+      avatarUrl: null,
+    };
+  }
+
+  return null;
+}
+
+function restoreNativePlaylistMetadata(headerRoot: HTMLElement): void {
+  headerRoot
+    .querySelectorAll<HTMLElement>('[data-lfp-album-meta="true"]')
+    .forEach((el) => el.remove());
+  headerRoot
+    .querySelectorAll<HTMLElement>('[data-lfp-native-meta-row="true"], .lfp-ext-hidden-meta')
+    .forEach((el) => {
+      el.classList.remove("lfp-ext-hidden-meta");
+      delete el.dataset.lfpNativeMetaRow;
+    });
+}
+
+/**
+ * Updates the native Spotify playlist header when marked as an Album:
+ * 1. Displays "Album" instead of "Public Playlist" / "Private Playlist" / "Playlist".
+ * 2. Replaces the playlist creator/collaborator metadata row (`[+] [You] You • 19 items, 53 min`)
+ *    with Spotify's native Album metadata format (without year):
+ *    `[Artist Avatar] Artist Name • 19 songs, 53 min 12 sec`
  */
 function enhancePlaylistHeader(playlistUri: string): void {
   const isAlbum = store.isCustomAlbum(playlistUri);
 
-  // Locate header entity type text ("Public Playlist" / "Private Playlist" / "Playlist")
+  // Locate header root
   const headerRoot = document.querySelector<HTMLElement>(
     '[data-testid="playlist-page"], .main-entityHeader-container, .Root__main-view main'
   );
   if (!headerRoot) return;
 
+  // 1. Entity type label ("Playlist" -> "Album")
   const candidates = headerRoot.querySelectorAll<HTMLElement>(
     '.main-entityHeader-subtitle, .main-entityHeader-headerText span, [data-testid="entityTitle"] ~ span, section span'
   );
 
   for (const el of candidates) {
     // Only touch leaf spans near the top header
-    if (el.children.length > 0) continue;
+    if (el.children.length > 0 || el.closest('[data-lfp-album-meta="true"]')) continue;
     const raw = (el.textContent ?? "").trim();
 
     if (isAlbum) {
@@ -578,6 +914,160 @@ function enhancePlaylistHeader(playlistUri: string): void {
       el.textContent = el.dataset.lfpOrigType;
       delete el.dataset.lfpOrigType;
     }
+  }
+
+  // 2. Metadata row formatting (match regular Album header except for year)
+  if (!isAlbum) {
+    restoreNativePlaylistMetadata(headerRoot);
+    return;
+  }
+
+  const metaRow = findPlaylistMetadataRow(headerRoot);
+  if (!metaRow || !metaRow.parentElement) return;
+
+  // Sample native spacing/typography/avatar size once before hiding metaRow
+  if (!metaRow.dataset.lfpNativeMetaRow) {
+    const cs = getComputedStyle(metaRow);
+    metaRow.dataset.lfpMetaMarginTop = cs.marginTop || "8px";
+    metaRow.dataset.lfpMetaFontFamily = cs.fontFamily || "";
+
+    const creatorEl = metaRow.querySelector<HTMLElement>(
+      '[data-testid="creator-link"], a[href*="/user/"]'
+    );
+    const sampleFontSize = creatorEl ? getComputedStyle(creatorEl).fontSize : cs.fontSize;
+    metaRow.dataset.lfpMetaFontSize = sampleFontSize || "0.875rem";
+
+    const nativeAvatarImg = metaRow.querySelector<HTMLImageElement>("img");
+    if (nativeAvatarImg) {
+      const rect = nativeAvatarImg.getBoundingClientRect();
+      const size = Math.round(rect.width || rect.height);
+      if (size >= 20 && size <= 28) {
+        metaRow.dataset.lfpMetaAvatarSize = `${size}px`;
+      }
+    }
+
+    metaRow.dataset.lfpNativeMetaRow = "true";
+  }
+
+  metaRow.classList.add("lfp-ext-hidden-meta");
+
+  // Keep exact track count & total duration (with seconds) synced with the playlist
+  const nativeStatsRaw = extractNativeHeaderStatsRaw(metaRow);
+  const cachedStats = playlistStatsCache.get(playlistUri);
+  if (
+    !cachedStats ||
+    (nativeStatsRaw && cachedStats.nativeStatsSnapshot !== nativeStatsRaw)
+  ) {
+    refreshPlaylistHeaderStats(playlistUri, nativeStatsRaw);
+  }
+
+  const cfg = store.getAlbumConfig(playlistUri);
+  const artistName = (cfg?.customArtist || cfg?.derivedArtist || "").trim();
+  const resolvedArtist = artistName ? getOrResolveHeaderArtist(artistName) : null;
+  const segments: ArtistSegment[] = resolvedArtist?.segments.length
+    ? resolvedArtist.segments
+    : artistName
+    ? [{ text: artistName, uri: null, imageUrl: null, separator: "" }]
+    : [];
+  const avatarUrl = resolvedArtist?.avatarUrl ?? "";
+
+  const statsText = cachedStats
+    ? formatAlbumStats(cachedStats.trackCount, cachedStats.totalDurationMs)
+    : normalizeFallbackAlbumStats(nativeStatsRaw);
+
+  const renderSignature = [
+    playlistUri,
+    artistName,
+    avatarUrl,
+    segments.map((s) => `${s.text}=${s.uri ?? ""}`).join("|"),
+    statsText,
+  ].join("::");
+
+  let albumMetaEl = metaRow.parentElement.querySelector<HTMLElement>(
+    ':scope > [data-lfp-album-meta="true"]'
+  );
+
+  // Clean up any stale album meta rows elsewhere inside headerRoot
+  headerRoot.querySelectorAll<HTMLElement>('[data-lfp-album-meta="true"]').forEach((el) => {
+    if (el !== albumMetaEl) el.remove();
+  });
+
+  if (albumMetaEl && albumMetaEl.dataset.lfpSig === renderSignature) {
+    return;
+  }
+
+  if (!albumMetaEl) {
+    albumMetaEl = document.createElement("div");
+    albumMetaEl.className = "lfp-ext-album-meta";
+    albumMetaEl.dataset.lfpAlbumMeta = "true";
+    if (metaRow.dataset.lfpMetaMarginTop) {
+      albumMetaEl.style.marginTop = metaRow.dataset.lfpMetaMarginTop;
+    }
+    if (metaRow.dataset.lfpMetaFontSize) {
+      albumMetaEl.style.fontSize = metaRow.dataset.lfpMetaFontSize;
+    }
+    if (metaRow.dataset.lfpMetaFontFamily) {
+      albumMetaEl.style.fontFamily = metaRow.dataset.lfpMetaFontFamily;
+    }
+    metaRow.parentElement.insertBefore(albumMetaEl, metaRow.nextSibling);
+  }
+
+  albumMetaEl.dataset.lfpSig = renderSignature;
+  albumMetaEl.textContent = "";
+
+  // Artist circular avatar (matching native Spotify Album header)
+  if (avatarUrl) {
+    const img = document.createElement("img");
+    img.className = "lfp-ext-album-meta-avatar";
+    img.src = avatarUrl;
+    img.alt = "";
+    const avatarSize = metaRow.dataset.lfpMetaAvatarSize;
+    if (avatarSize) {
+      img.style.width = avatarSize;
+      img.style.height = avatarSize;
+    }
+    img.addEventListener("error", () => {
+      img.remove();
+    });
+    albumMetaEl.appendChild(img);
+  }
+
+  // Album Artist name(s) — bold white, clickable when exact-matched to a Spotify artist
+  segments.forEach((seg, idx) => {
+    if (idx > 0) {
+      const sepDot = document.createElement("span");
+      sepDot.className = "lfp-ext-album-meta-dot";
+      sepDot.setAttribute("aria-hidden", "true");
+      sepDot.textContent = "•";
+      albumMetaEl!.appendChild(sepDot);
+    }
+
+    const span = document.createElement("span");
+    span.className = seg.uri
+      ? "lfp-ext-album-meta-artist lfp-ext-link"
+      : "lfp-ext-album-meta-artist";
+    span.textContent = seg.text;
+    if (seg.uri) {
+      span.setAttribute("data-lfp-uri", seg.uri);
+      span.setAttribute("title", `Go to artist: ${seg.text}`);
+    }
+    albumMetaEl!.appendChild(span);
+  });
+
+  // Separator + regular album song count & duration (no year)
+  if (statsText) {
+    if (segments.length > 0) {
+      const dot = document.createElement("span");
+      dot.className = "lfp-ext-album-meta-dot";
+      dot.setAttribute("aria-hidden", "true");
+      dot.textContent = "•";
+      albumMetaEl.appendChild(dot);
+    }
+
+    const statsSpan = document.createElement("span");
+    statsSpan.className = "lfp-ext-album-meta-stats";
+    statsSpan.textContent = statsText;
+    albumMetaEl.appendChild(statsSpan);
   }
 }
 
@@ -1607,6 +2097,7 @@ function enhanceEditDetailsModal(): void {
       enhanceEditDetailsModal();
     });
   };
+  triggerEnhance = scheduleEnhance;
 
   Spicetify.Platform.History.listen(() => {
     setTimeout(scheduleEnhance, 100);

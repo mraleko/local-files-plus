@@ -357,9 +357,19 @@ export class LocalFilesPlusStore {
     return entry;
   }
 
-  setCachedLink(cacheKey: string, uri: string | null, name: string, now = Date.now()): void {
+  setCachedLink(
+    cacheKey: string,
+    uri: string | null,
+    name: string,
+    now = Date.now(),
+    imageUrl?: string | null
+  ): void {
     const cache = this.readLinkCache();
-    cache[cacheKey] = { uri, name, checkedAt: now };
+    const entry: LinkCacheEntry = { uri, name, checkedAt: now };
+    if (imageUrl !== undefined) {
+      entry.imageUrl = imageUrl;
+    }
+    cache[cacheKey] = entry;
     this.writeLinkCache(cache);
   }
 

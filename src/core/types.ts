@@ -52,6 +52,8 @@ export interface LinkCacheEntry {
   uri: string | null;
   /** Canonical name from Spotify when matched */
   name: string;
+  /** Optional artist/album image URL when matched */
+  imageUrl?: string | null;
   /** Epoch ms when this lookup was performed */
   checkedAt: number;
 }
@@ -59,6 +61,7 @@ export interface LinkCacheEntry {
 export interface ResolvedLink {
   uri: string;
   name: string;
+  imageUrl?: string | null;
 }
 
 export interface ArtistSegment {
@@ -66,6 +69,8 @@ export interface ArtistSegment {
   text: string;
   /** Resolved exact-match Spotify artist URI, or null if no exact match */
   uri: string | null;
+  /** Optional resolved Spotify artist avatar URL */
+  imageUrl?: string | null;
   /** Separator following this segment (e.g. ", ") */
   separator: string;
 }

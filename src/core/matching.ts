@@ -23,6 +23,7 @@ export function isExactMatch(a: string, b: string): boolean {
 export interface ArtistCandidate {
   name: string;
   uri: string;
+  imageUrl?: string | null;
 }
 
 export interface AlbumCandidate {
@@ -207,12 +208,24 @@ export function formatTotalDuration(totalMs: number): string {
   const secs = totalSec % 60;
 
   if (hours > 0) {
-    return `${hours} hr ${mins} min`;
+    return mins > 0 ? `${hours} hr ${mins} min` : `${hours} hr`;
   }
   if (mins > 0) {
-    return `${mins} min ${secs} sec`;
+    return secs > 0 ? `${mins} min ${secs} sec` : `${mins} min`;
   }
   return `${secs} sec`;
+}
+
+/**
+ * Formats regular Spotify album header track count & duration (e.g. "17 songs, 36 min 25 sec").
+ */
+export function formatAlbumStats(trackCount: number, totalDurationMs: number): string {
+  const safeCount = Math.max(0, Math.floor(trackCount));
+  const countLabel = safeCount === 1 ? "1 song" : `${safeCount} songs`;
+  if (Number.isFinite(totalDurationMs) && totalDurationMs > 0) {
+    return `${countLabel}, ${formatTotalDuration(totalDurationMs)}`;
+  }
+  return countLabel;
 }
 
 /**

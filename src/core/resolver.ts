@@ -4,7 +4,11 @@ import {
   normalizeExact,
   splitMultiArtistRaw,
 } from "./matching";
-import { searchAlbumCandidates, searchArtistCandidates } from "./spotifyApi";
+import {
+  fetchArtistAvatarUrl,
+  searchAlbumCandidates,
+  searchArtistCandidates,
+} from "./spotifyApi";
 import { store } from "./storage";
 import type { ArtistSegment, ResolvedLink } from "./types";
 
@@ -12,6 +16,7 @@ const MAX_CONCURRENT_LOOKUPS = 3;
 let activeLookups = 0;
 const waitQueue: Array<() => void> = [];
 const inFlight = new Map<string, Promise<{ ok: boolean; match: ResolvedLink | null }>>();
+const inFlightAvatars = new Map<string, Promise<string | null>>();
 
 function acquireSlot(): Promise<void> {
   if (activeLookups < MAX_CONCURRENT_LOOKUPS) {
@@ -39,7 +44,12 @@ async function runDeduplicated(
   // 1. Check persistent localStorage cache
   const cached = store.getCachedLink(cacheKey);
   if (cached) {
-    return { ok: true, match: cached.uri ? { uri: cached.uri, name: cached.name } : null };
+    return {
+      ok: true,
+      match: cached.uri
+        ? { uri: cached.uri, name: cached.name, imageUrl: cached.imageUrl ?? null }
+        : null,
+    };
   }
 
   // 2. Deduplicate concurrent identical requests
@@ -54,7 +64,13 @@ async function runDeduplicated(
       const { ok, match } = await fetcher();
       // Only cache the result if a Spotify search backend actually responded cleanly!
       if (ok) {
-        store.setCachedLink(cacheKey, match?.uri ?? null, match?.name ?? "");
+        store.setCachedLink(
+          cacheKey,
+          match?.uri ?? null,
+          match?.name ?? "",
+          Date.now(),
+          match?.imageUrl
+        );
       }
       return { ok, match };
     } catch {
@@ -84,13 +100,67 @@ export async function resolveArtistExactWithStatus(
   return runDeduplicated(cacheKey, async () => {
     const { ok, candidates } = await searchArtistCandidates(artistName);
     const match = findExactArtistMatch(artistName, candidates);
-    return { ok, match: match ? { uri: match.uri, name: match.name } : null };
+    return {
+      ok,
+      match: match
+        ? { uri: match.uri, name: match.name, imageUrl: match.imageUrl ?? null }
+        : null,
+    };
   });
 }
 
 export async function resolveArtistExact(artistName: string): Promise<ResolvedLink | null> {
   const res = await resolveArtistExactWithStatus(artistName);
   return res.match;
+}
+
+/**
+ * Resolves and caches a matched artist's avatar URL (backfilling older link-cache entries
+ * that stored the URI before avatar URLs were cached).
+ */
+export async function resolveArtistAvatar(
+  artistUri: string,
+  artistName: string
+): Promise<string | null> {
+  if (!artistUri) return null;
+
+  const norm = normalizeExact(artistName);
+  const cacheKey = norm ? `artist:${norm}` : "";
+  if (cacheKey) {
+    const cached = store.getCachedLink(cacheKey);
+    if (cached?.uri === artistUri && cached.imageUrl) {
+      return cached.imageUrl;
+    }
+  }
+
+  const existing = inFlightAvatars.get(artistUri);
+  if (existing) return existing;
+
+  const task = (async () => {
+    await acquireSlot();
+    try {
+      const imageUrl = await fetchArtistAvatarUrl(artistUri, artistName);
+      if (imageUrl && cacheKey) {
+        const cached = store.getCachedLink(cacheKey);
+        store.setCachedLink(
+          cacheKey,
+          artistUri,
+          cached?.name || artistName,
+          Date.now(),
+          imageUrl
+        );
+      }
+      return imageUrl;
+    } catch {
+      return null;
+    } finally {
+      releaseSlot();
+      inFlightAvatars.delete(artistUri);
+    }
+  })();
+
+  inFlightAvatars.set(artistUri, task);
+  return task;
 }
 
 /**
@@ -108,7 +178,14 @@ export async function resolveArtistSegmentsWithStatus(
   if (fullRes.match) {
     return {
       ok: true,
-      segments: [{ text: trimmed, uri: fullRes.match.uri, separator: "" }],
+      segments: [
+        {
+          text: trimmed,
+          uri: fullRes.match.uri,
+          imageUrl: fullRes.match.imageUrl ?? null,
+          separator: "",
+        },
+      ],
     };
   }
 
@@ -117,7 +194,7 @@ export async function resolveArtistSegmentsWithStatus(
   if (rawSegments.length <= 1) {
     return {
       ok: fullRes.ok,
-      segments: [{ text: trimmed, uri: null, separator: "" }],
+      segments: [{ text: trimmed, uri: null, imageUrl: null, separator: "" }],
     };
   }
 
@@ -129,6 +206,7 @@ export async function resolveArtistSegmentsWithStatus(
       return {
         text: seg.text,
         uri: res.match?.uri ?? null,
+        imageUrl: res.match?.imageUrl ?? null,
         separator: seg.separator,
       };
     })
