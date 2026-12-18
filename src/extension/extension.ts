@@ -3111,62 +3111,63 @@ function findQueueRowArtistElement(row: HTMLElement): HTMLElement | null {
   return artistEl;
 }
 
-function findQueueItemRowsInSection(
-  headingEl: HTMLElement,
-  otherHeadings: HTMLElement[],
-  boundary: HTMLElement
-): Array<{ row: HTMLElement; img: HTMLImageElement }> {
-  // Climb from headingEl to the container holding this queue section without absorbing sibling sections
-  let section: HTMLElement = headingEl;
-  while (section.parentElement && section.parentElement !== boundary) {
-    const parent = section.parentElement;
-    if (otherHeadings.some((h) => h !== headingEl && parent.contains(h))) break;
-    section = parent;
-  }
+function findVisibleRightSidebar(): HTMLElement | null {
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '#Desktop_PanelContainer_Id, .Root__right-sidebar, [data-testid="NPV_Panel_OpenDiv"], aside, [role="complementary"]'
+    )
+  ).filter((el) => {
+    if (el.closest('#Desktop_LeftSidebar_Id, [aria-label="Your Library"], nav')) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width >= 150 && rect.height >= 150;
+  });
 
-  const results: Array<{ row: HTMLElement; img: HTMLImageElement }> = [];
-  const seenRows = new Set<HTMLElement>();
+  if (candidates.length === 0) return null;
 
-  const imgs = Array.from(section.querySelectorAll<HTMLImageElement>("img")).filter(
-    (img) => !img.classList.contains("lfp-ext-cover-overlay")
+  // Prefer the innermost visible right-sidebar container (avoids picking an outer shell with extra panels)
+  candidates.sort((a, b) => {
+    if (a.contains(b)) return 1;
+    if (b.contains(a)) return -1;
+    return a.getBoundingClientRect().width - b.getBoundingClientRect().width;
+  });
+
+  return candidates[0];
+}
+
+function findRowForQueueImage(
+  img: HTMLImageElement,
+  boundary: HTMLElement,
+  headings: HTMLElement[]
+): HTMLElement {
+  const semanticRow = img.closest<HTMLElement>(
+    '[data-testid="tracklist-row"], [role="listitem"], [role="row"], li'
   );
-
-  for (const img of imgs) {
-    const w = img.clientWidth || img.width;
-    const h = img.clientHeight || img.height;
-    if (w < 28 || w > 80 || h < 28 || h > 80) continue;
-
-    // Prefer semantic row container first so "Now playing" never climbs to the whole section
-    const semanticRow = img.closest<HTMLElement>(
-      '[data-testid="tracklist-row"], [role="listitem"], [role="row"], li'
-    );
-    let row: HTMLElement =
-      semanticRow && section.contains(semanticRow) && !semanticRow.contains(headingEl)
-        ? semanticRow
-        : img;
-
-    if (row === img) {
-      let depth = 0;
-      while (
-        depth < 5 &&
-        row.parentElement &&
-        row.parentElement !== section &&
-        !row.parentElement.contains(headingEl)
-      ) {
-        const parent = row.parentElement;
-        if (parent.querySelectorAll("img:not(.lfp-ext-cover-overlay)").length > 1) break;
-        row = parent;
-        depth++;
-      }
-    }
-
-    if (!seenRows.has(row)) {
-      seenRows.add(row);
-      results.push({ row, img });
-    }
+  if (
+    semanticRow &&
+    boundary.contains(semanticRow) &&
+    !headings.some((h) => semanticRow.contains(h))
+  ) {
+    return semanticRow;
   }
 
-  return results;
+  let row: HTMLElement = img;
+  let depth = 0;
+  while (
+    depth < 6 &&
+    row.parentElement &&
+    row.parentElement !== boundary &&
+    !headings.some((h) => row.parentElement!.contains(h))
+  ) {
+    const parent = row.parentElement;
+    if (parent.querySelectorAll("img:not(.lfp-ext-cover-overlay)").length > 1) break;
+    row = parent;
+    depth++;
+  }
+  return row;
+}
+
+function isBeforeInDom(a: Node, b: Node): boolean {
+  return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 }
 
 function resolvePlaylistUriByName(name: string, preferredUri: string | null): string | null {
@@ -3199,10 +3200,15 @@ function getCoverUrlForCustomAlbum(playlistUri: string | null): string | null {
   return getMosaicFallbackUrl(cached) ?? cached;
 }
 
+interface QueueSectionMarker {
+  kind: "now-playing" | "next-from" | "other";
+  el: HTMLElement;
+  nextFromUri?: string | null;
+  nextFromName?: string;
+}
+
 function enhanceRightSidebar(activeCoverUrl: string | null): void {
-  const rightSidebar = document.querySelector<HTMLElement>(
-    '#Desktop_PanelContainer_Id, .Root__right-sidebar, [data-testid="NPV_Panel_OpenDiv"], aside[aria-label*="Now playing" i], aside[aria-label*="Queue" i]'
-  );
+  const rightSidebar = findVisibleRightSidebar();
   if (!rightSidebar) return;
 
   ensureRightSidebarCoverObserver(rightSidebar);
@@ -3221,38 +3227,57 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
   const activeItem = playerData?.item;
   const contextPlaylistUri = normalizePlaylistUri(playerData?.context?.uri ?? "");
 
-  // Scan headings inside the right sidebar to distinguish Queue vs Now Playing View
-  let nowPlayingHeading: HTMLElement | null = null;
-  let nextFromHeading: HTMLElement | null = null;
-  let nextFromName = "";
+  // Walk text nodes once to find Queue section markers and Now Playing View stop headings
+  const queueMarkers: QueueSectionMarker[] = [];
+  const seenMarkerEls = new Set<HTMLElement>();
   let npvStopHeading: HTMLElement | null = null;
-  const queueSectionHeadings: HTMLElement[] = [];
 
-  const headingCandidates = rightSidebar.querySelectorAll<HTMLElement>(
-    'h1, h2, h3, h4, [data-encore-id="text"]'
-  );
-  for (const el of headingCandidates) {
-    if (el.children.length > 1) continue;
-    const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (!text || text.length > 80) continue;
+  const walker = document.createTreeWalker(rightSidebar, NodeFilter.SHOW_TEXT);
+  let textNode: Text | null;
+  while ((textNode = walker.nextNode() as Text | null)) {
+    const val = (textNode.nodeValue ?? "").replace(/\s+/g, " ").trim();
+    if (!val || val.length > 90) continue;
+    const parent = textNode.parentElement;
+    if (!parent || parent.closest('[role="tab"]')) continue;
 
-    if (!nowPlayingHeading && /^now playing$/i.test(text)) {
-      nowPlayingHeading = el;
-      queueSectionHeadings.push(el);
-    } else if (!nextFromHeading && /^next from:\s*(.+)$/i.test(text)) {
-      const m = text.match(/^next from:\s*(.+)$/i);
-      nextFromHeading = el;
-      nextFromName = m?.[1]?.trim() ?? "";
-      queueSectionHeadings.push(el);
-    } else if (/^(next in queue|next up|autoplay|recommended)$/i.test(text)) {
-      queueSectionHeadings.push(el);
+    if (/^now playing$/i.test(val)) {
+      if (!seenMarkerEls.has(parent)) {
+        seenMarkerEls.add(parent);
+        queueMarkers.push({ kind: "now-playing", el: parent });
+      }
+    } else if (/^next from:?/i.test(val)) {
+      // Climb at most 2 levels if "Next from:" and the playlist <a> link are sibling nodes
+      let headingEl: HTMLElement = parent;
+      for (let d = 0; d < 2 && headingEl.parentElement && headingEl.parentElement !== rightSidebar; d++) {
+        const fullText = (headingEl.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (/^next from:\s*\S+/i.test(fullText)) break;
+        headingEl = headingEl.parentElement;
+      }
+      if (!seenMarkerEls.has(headingEl)) {
+        seenMarkerEls.add(headingEl);
+        const fullText = (headingEl.textContent ?? "").replace(/\s+/g, " ").trim();
+        const link = headingEl.querySelector<HTMLAnchorElement>('a[href*="/playlist/"]');
+        const hrefUri = link ? normalizePlaylistUri(link.getAttribute("href") ?? "") : null;
+        const nameMatch = fullText.match(/^next from:\s*(.+)$/i);
+        queueMarkers.push({
+          kind: "next-from",
+          el: headingEl,
+          nextFromUri: hrefUri,
+          nextFromName: nameMatch?.[1]?.trim() ?? "",
+        });
+      }
+    } else if (/^(next in queue|next up|autoplay|recommended)$/i.test(val)) {
+      if (!seenMarkerEls.has(parent)) {
+        seenMarkerEls.add(parent);
+        queueMarkers.push({ kind: "other", el: parent });
+      }
     } else if (
       !npvStopHeading &&
       /^(related music videos|about the artist|credits|next in queue|on tour|merch|explore)/i.test(
-        text
+        val
       )
     ) {
-      npvStopHeading = el;
+      npvStopHeading = parent;
     }
   }
 
@@ -3269,7 +3294,11 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
   };
 
   // --- Mode A: Queue panel ("Now playing" + "Next from: <Album>") ---
-  if (nowPlayingHeading || nextFromHeading) {
+  const hasQueuePanel = queueMarkers.some(
+    (m) => m.kind === "now-playing" || m.kind === "next-from"
+  );
+
+  if (hasQueuePanel) {
     const provider = String(activeItem?.provider ?? "").toLowerCase();
     const itemMeta = activeItem?.metadata ?? {};
     const activeFromContext = Boolean(
@@ -3289,13 +3318,32 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
         )
     );
 
-    if (nowPlayingHeading) {
-      const npRows = findQueueItemRowsInSection(
-        nowPlayingHeading,
-        queueSectionHeadings,
-        rightSidebar
-      );
-      for (const { row, img } of npRows) {
+    const markerEls = queueMarkers.map((m) => m.el);
+    const imgs = Array.from(
+      rightSidebar.querySelectorAll<HTMLImageElement>("img:not(.lfp-ext-cover-overlay)")
+    );
+    const seenRows = new Set<HTMLElement>();
+
+    for (const img of imgs) {
+      const rect = img.getBoundingClientRect();
+      if (rect.width < 28 || rect.width > 80 || rect.height < 28 || rect.height > 80) continue;
+
+      // Determine which section heading immediately precedes this queue track in DOM order
+      let currentMarker: QueueSectionMarker | null = null;
+      for (const marker of queueMarkers) {
+        if (isBeforeInDom(marker.el, img)) {
+          currentMarker = marker;
+        } else {
+          break;
+        }
+      }
+      if (!currentMarker || currentMarker.kind === "other") continue;
+
+      const row = findRowForQueueImage(img, rightSidebar, markerEls);
+      if (seenRows.has(row)) continue;
+      seenRows.add(row);
+
+      if (currentMarker.kind === "now-playing") {
         if (activeCoverUrl) {
           applyCoverToImageElement(img, activeCoverUrl);
           overriddenImgs.add(img);
@@ -3309,21 +3357,14 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
             )
           : activeTrackExplicit;
         syncQueueRowExplicit(row, shouldExplicit);
-      }
-    }
+      } else if (currentMarker.kind === "next-from") {
+        const nextFromUri =
+          currentMarker.nextFromUri ??
+          resolvePlaylistUriByName(currentMarker.nextFromName ?? "", contextPlaylistUri);
+        const nextFromCoverUrl = getCoverUrlForCustomAlbum(nextFromUri);
+        const nextFromExplicit = Boolean(nextFromUri && store.isPlaylistExplicit(nextFromUri));
+        const knownTracks = nextFromUri ? customAlbumTrackUris.get(nextFromUri) : undefined;
 
-    if (nextFromHeading && nextFromName) {
-      const nextFromUri = resolvePlaylistUriByName(nextFromName, contextPlaylistUri);
-      const nextFromCoverUrl = getCoverUrlForCustomAlbum(nextFromUri);
-      const nextFromExplicit = Boolean(nextFromUri && store.isPlaylistExplicit(nextFromUri));
-      const knownTracks = nextFromUri ? customAlbumTrackUris.get(nextFromUri) : undefined;
-
-      const nfRows = findQueueItemRowsInSection(
-        nextFromHeading,
-        queueSectionHeadings,
-        rightSidebar
-      );
-      for (const { row, img } of nfRows) {
         const rowUri = getRowItemUri(row);
         const isOutsideAlbum = Boolean(knownTracks && rowUri && !knownTracks.has(rowUri));
 
@@ -3377,17 +3418,14 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
       ) {
         continue;
       }
-      if (
-        npvStopHeading &&
-        (npvStopHeading.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_PRECEDING) === 0
-      ) {
+      if (npvStopHeading && !isBeforeInDom(img, npvStopHeading)) {
         continue;
       }
       const rect = img.getBoundingClientRect();
       if (
         rect.width >= 140 &&
         rect.height >= 140 &&
-        Math.abs(rect.width - rect.height) <= 40
+        Math.abs(rect.width - rect.height) <= 60
       ) {
         primaryNpvImg = img;
         break;
