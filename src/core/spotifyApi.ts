@@ -90,7 +90,7 @@ export function openCustomAlbumView(playlistUri: string): void {
   Spicetify.Platform.History.push(`/local-files-plus/album/${id}`);
 }
 
-function normalizeImageUrl(raw: unknown): string | null {
+export function normalizeImageUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -98,8 +98,27 @@ function normalizeImageUrl(raw: unknown): string | null {
     const id = trimmed.slice("spotify:image:".length);
     return id ? `https://i.scdn.co/image/${id}` : null;
   }
-  if (/^(https?:|data:|blob:)/i.test(trimmed)) {
+  // Keep Spotify's native desktop image URIs (e.g. spotify:mosaic:..., spotify:localfileimage:...)
+  // alongside standard HTTP(S), data, and blob URLs.
+  if (/^(https?:|data:|blob:|spotify:)/i.test(trimmed)) {
     return trimmed;
+  }
+  return null;
+}
+
+/**
+ * Converts a `spotify:mosaic:<h1>:<h2>:<h3>:<h4>` URI into its public Spotify CDN URL
+ * as a fallback if the desktop client's internal `spotify:` image scheme fails to load.
+ */
+export function getMosaicFallbackUrl(url: string | null | undefined): string | null {
+  if (!url || !url.startsWith("spotify:mosaic:")) return null;
+  const parts = url
+    .slice("spotify:mosaic:".length)
+    .split(":")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length > 0 && parts.every((p) => /^[0-9a-f]{32,48}$/i.test(p))) {
+    return `https://mosaic.scdn.co/300/${parts.join("")}`;
   }
   return null;
 }

@@ -251,16 +251,6 @@ const APP_CSS = `
   border-radius: 50%;
 }
 
-.lfp-cover-local-files {
-  background: linear-gradient(145deg, #271e6e 0%, #3a2999 100%);
-  color: #9e86ff;
-}
-
-.lfp-cover-liked-songs {
-  background: linear-gradient(135deg, #450af5 0%, #8e8ee5 60%, #c4efd9 100%);
-  color: #ffffff;
-}
-
 .lfp-pin-icon {
   display: inline-flex;
   align-items: center;
@@ -290,6 +280,16 @@ const APP_CSS = `
   justify-content: center;
   color: var(--spice-subtext, #b3b3b3);
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.03));
+}
+
+.lfp-cover-placeholder.lfp-cover-local-files {
+  background: linear-gradient(145deg, #271e6e 0%, #3a2999 100%);
+  color: #9e86ff;
+}
+
+.lfp-cover-placeholder.lfp-cover-liked-songs {
+  background: linear-gradient(135deg, #450af5 0%, #8e8ee5 60%, #c4efd9 100%);
+  color: #ffffff;
 }
 
 .lfp-card-play-btn {

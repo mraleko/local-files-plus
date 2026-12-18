@@ -3,6 +3,7 @@ import {
   fetchPlaylistDetails,
   fetchSidebarLibrary,
   fetchUserPlaylists,
+  getMosaicFallbackUrl,
   navigateToUri,
   playContext,
   type PlaylistSummary,
@@ -133,6 +134,7 @@ export function AlbumGridView() {
   );
   const [sortMenuOpen, setSortMenuOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [fallbackImages, setFallbackImages] = React.useState<Record<string, string>>({});
   const [brokenImages, setBrokenImages] = React.useState<Record<string, boolean>>({});
   const sortMenuRef = React.useRef<HTMLDivElement>(null);
 
@@ -263,6 +265,8 @@ export function AlbumGridView() {
     const merged = rawLibrary.map((item) => {
       seenUris.add(item.uri);
       if (item.kind === "playlist") {
+        const plFallbackImage = playlistByUri.get(item.uri)?.imageUrl ?? null;
+        const resolvedImageUrl = item.imageUrl ?? plFallbackImage;
         const cfg = state.albums[item.uri];
         if (cfg?.isAlbum) {
           return {
@@ -274,8 +278,12 @@ export function AlbumGridView() {
             creatorName:
               cfg.customArtist || cfg.derivedArtist || item.creatorName || "Local Files",
             creatorUri: null,
+            imageUrl: resolvedImageUrl,
             releaseYear: cfg.releaseYear ?? item.releaseYear,
           };
+        }
+        if (resolvedImageUrl !== item.imageUrl) {
+          return { ...item, imageUrl: resolvedImageUrl };
         }
       }
       return item;
@@ -504,22 +512,37 @@ export function AlbumGridView() {
                 <div
                   className={`lfp-cover-wrap ${isArtist ? "lfp-cover-wrap--artist" : ""}`}
                 >
-                  {item.imageUrl && !brokenImages[item.imageUrl] ? (
-                    <img
-                      className="lfp-cover-img"
-                      src={item.imageUrl}
-                      alt={item.name}
-                      loading="lazy"
-                      onError={() => {
-                        const url = item.imageUrl;
-                        if (url) {
-                          setBrokenImages((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
-                        }
-                      }}
-                    />
-                  ) : (
-                    renderCoverPlaceholder(item)
-                  )}
+                  {(() => {
+                    const effectiveSrc = item.imageUrl
+                      ? fallbackImages[item.imageUrl] ?? item.imageUrl
+                      : null;
+                    if (effectiveSrc && !brokenImages[effectiveSrc]) {
+                      return (
+                        <img
+                          className="lfp-cover-img"
+                          src={effectiveSrc}
+                          alt={item.name}
+                          loading="lazy"
+                          onError={() => {
+                            const rawUrl = item.imageUrl;
+                            if (rawUrl && !fallbackImages[rawUrl]) {
+                              const mosaicFallback = getMosaicFallbackUrl(rawUrl);
+                              if (mosaicFallback && mosaicFallback !== effectiveSrc) {
+                                setFallbackImages((prev) =>
+                                  prev[rawUrl] ? prev : { ...prev, [rawUrl]: mosaicFallback }
+                                );
+                                return;
+                              }
+                            }
+                            setBrokenImages((prev) =>
+                              prev[effectiveSrc] ? prev : { ...prev, [effectiveSrc]: true }
+                            );
+                          }}
+                        />
+                      );
+                    }
+                    return renderCoverPlaceholder(item);
+                  })()}
 
                   {canDirectPlay && (
                     <button
