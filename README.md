@@ -2,6 +2,17 @@
 
 A **Spicetify Custom App & Extension** that turns the native Spotify desktop client into a local-file-friendly **"Spotify+"** experience—without ever touching or modifying files on your disk.
 
+## Screenshots
+
+### Full-Page Library
+![Full-Page Library](docs/screenshots/library.png)
+
+### Custom Album Page & Local File Artist Sidebar
+![Custom Album and Local File Now Playing View](docs/screenshots/custom-album.png)
+
+### Native Edit Details (Artist + Release Year) & Queue
+![Edit Details Modal and Queue](docs/screenshots/edit-details.png)
+
 ## Features
 
 - **Apple Music–Style Full-Page Library**
