@@ -9,6 +9,9 @@ import {
   type ArtistCandidate,
 } from "./matching";
 import type {
+  ArtistNpvConcert,
+  ArtistNpvMerch,
+  ArtistNpvProfile,
   ArtistReleaseItem,
   LibraryItemKind,
   ParsedLocalUri,
@@ -1458,6 +1461,258 @@ export async function fetchArtistMoreReleases(
   }
 
   return out.slice(0, 12);
+}
+
+function stripHtmlText(raw: string): string {
+  if (!raw) return "";
+  try {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = raw;
+    return (tmp.textContent ?? "").replace(/\s+/g, " ").trim();
+  } catch {
+    return raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  }
+}
+
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+function parseConcertItem(raw: any, index: number): ArtistNpvConcert | null {
+  const c = raw?.data ?? raw;
+  if (!c || typeof c !== "object") return null;
+
+  const iso = typeof c.date?.isoString === "string" ? c.date.isoString : "";
+  const dt = iso ? new Date(iso) : null;
+  const validDate = dt && !Number.isNaN(dt.getTime()) ? dt : null;
+
+  let month = "";
+  let day = "";
+  let timeLabel = "";
+
+  if (validDate) {
+    month = SHORT_MONTHS[validDate.getMonth()] ?? "";
+    day = String(validDate.getDate());
+    try {
+      const weekday = validDate.toLocaleDateString("en-US", { weekday: "short" });
+      const time = validDate.toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      timeLabel = `${weekday} ${time}`;
+    } catch {
+      timeLabel = "";
+    }
+  } else if (c.date?.month && c.date?.day) {
+    const mIdx = Number(c.date.month) - 1;
+    month = SHORT_MONTHS[mIdx] ?? "";
+    day = String(c.date.day);
+  }
+
+  const city = String(c.venue?.location?.name ?? c.location?.name ?? "").trim();
+  const venue = String(c.venue?.name ?? "").trim();
+  if (!month || !day || (!city && !venue)) return null;
+
+  const subtitle = [timeLabel, venue].filter(Boolean).join(" • ");
+  return {
+    id: String(c.id ?? c.uri ?? `concert-${index}`),
+    uri: typeof c.uri === "string" ? c.uri : null,
+    month,
+    day,
+    city: city || venue,
+    subtitle,
+  };
+}
+
+function parseMerchItem(raw: any): ArtistNpvMerch | null {
+  const m = raw?.data ?? raw;
+  if (!m || typeof m !== "object") return null;
+  const name = String(m.name ?? m.nameV2 ?? "").trim();
+  if (!name) return null;
+
+  const imageUrl = pickImageUrl(m.image ?? m.images ?? m.imageUri);
+  const url = typeof m.url === "string" && m.url ? m.url : null;
+  return { name, imageUrl, url };
+}
+
+/**
+ * Fetches rich artist profile data for the right-side Now Playing View on local files:
+ * "About the artist" (photo, verified badge, monthly listeners, bio, following state),
+ * "On tour" (upcoming concerts), and "Merch" (excluding track-specific Credits).
+ */
+export async function fetchArtistNpvProfile(
+  artistUri: string,
+  fallbackName: string
+): Promise<ArtistNpvProfile | null> {
+  if (!artistUri || !artistUri.startsWith("spotify:artist:")) return null;
+  const artistId = extractIdFromUri(artistUri);
+
+  let isFollowingFromLib: boolean | null = null;
+  try {
+    const contains = await Spicetify.Platform?.LibraryAPI?.contains?.(artistUri);
+    if (Array.isArray(contains) && typeof contains[0] === "boolean") {
+      isFollowingFromLib = contains[0];
+    }
+  } catch {
+    // Ignore
+  }
+
+  // Strategy 1: Internal GraphQL `queryArtistOverview` / `fetchArtistOverview`
+  const defs = Spicetify.GraphQL?.Definitions;
+  if (defs) {
+    const overviewKeys = ["queryArtistOverview", "fetchArtistOverview"];
+    for (const key of Object.keys(defs)) {
+      if (/artist.*overview/i.test(key) && !overviewKeys.includes(key)) {
+        overviewKeys.push(key);
+      }
+    }
+
+    for (const key of overviewKeys) {
+      const def = defs[key];
+      if (!def) continue;
+      try {
+        const res = await runGraphQLQuery(def, {
+          uri: artistUri,
+          locale: "",
+          includePrerelease: false,
+        });
+        const union = res?.data?.artistUnion ?? res?.data?.artist;
+        if (!union || typeof union !== "object") continue;
+
+        const name = String(union.profile?.name ?? fallbackName).trim() || fallbackName;
+        const verified = Boolean(union.profile?.verified);
+        const monthlyListeners = Number(union.stats?.monthlyListeners ?? 0) || 0;
+        const bio = stripHtmlText(String(union.profile?.biography?.text ?? ""));
+        const imageUrl =
+          pickImageUrl(union.visuals?.gallery?.items?.[0]) ??
+          pickImageUrl(union.visuals?.headerImage) ??
+          pickImageUrl(union.visuals?.avatarImage) ??
+          pickArtistAvatarFromNode(union);
+
+        const rawConcerts: any[] =
+          union.goods?.events?.concerts?.items ?? union.goods?.concerts?.items ?? [];
+        const concerts = rawConcerts
+          .map((c, idx) => parseConcertItem(c, idx))
+          .filter((c): c is ArtistNpvConcert => c !== null)
+          .slice(0, 2);
+
+        const rawMerch: any[] = union.goods?.merch?.items ?? [];
+        const merch = rawMerch
+          .map((m) => parseMerchItem(m))
+          .filter((m): m is ArtistNpvMerch => m !== null)
+          .slice(0, 3);
+
+        const isFollowing =
+          isFollowingFromLib !== null ? isFollowingFromLib : Boolean(union.saved);
+
+        return {
+          uri: artistUri,
+          name,
+          verified,
+          monthlyListeners,
+          bio,
+          imageUrl,
+          isFollowing,
+          concerts,
+          merch,
+        };
+      } catch {
+        // Try next query
+      }
+    }
+  }
+
+  // Strategy 2: Web API fallback (/v1/artists/:id) for basic About the artist card
+  if (artistId) {
+    const url = `https://api.spotify.com/v1/artists/${artistId}`;
+    let data: any = null;
+    try {
+      const res = await Spicetify.CosmosAsync.get(url);
+      if (res && !res.error && res.name) data = res;
+    } catch {
+      // Try token fallback
+    }
+    if (!data) {
+      try {
+        const token = await getSpotifyAccessToken();
+        if (token) {
+          const resp = await fetch(url, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (resp.ok) data = await resp.json();
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (data) {
+      return {
+        uri: artistUri,
+        name: String(data.name ?? fallbackName).trim() || fallbackName,
+        verified: false,
+        monthlyListeners: Number(data.followers?.total ?? 0) || 0,
+        bio: "",
+        imageUrl: pickImageUrl(data.images),
+        isFollowing: isFollowingFromLib ?? false,
+        concerts: [],
+        merch: [],
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Toggles following an artist via Spotify's native LibraryAPI (with CosmosAsync fallback).
+ */
+export async function toggleFollowArtist(
+  artistUri: string,
+  currentlyFollowing: boolean
+): Promise<boolean> {
+  const nextFollowing = !currentlyFollowing;
+  try {
+    const libApi = Spicetify.Platform?.LibraryAPI;
+    if (nextFollowing && libApi?.add) {
+      await libApi.add({ uris: [artistUri] });
+      return true;
+    }
+    if (!nextFollowing && libApi?.remove) {
+      await libApi.remove({ uris: [artistUri] });
+      return false;
+    }
+  } catch {
+    // Fall through to Web API fallback
+  }
+
+  const artistId = extractIdFromUri(artistUri);
+  if (artistId) {
+    const url = `https://api.spotify.com/v1/me/following?type=artist&ids=${artistId}`;
+    try {
+      if (nextFollowing) {
+        await Spicetify.CosmosAsync.put(url, {});
+      } else {
+        await Spicetify.CosmosAsync.del(url);
+      }
+      return nextFollowing;
+    } catch {
+      // Ignore
+    }
+  }
+
+  return currentlyFollowing;
 }
 
 /**

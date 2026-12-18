@@ -114,6 +114,19 @@ declare namespace Spicetify {
     removeEventListener: (event: string, callback: (e?: any) => void) => void;
   };
 
+  const Queue:
+    | {
+        track?: {
+          contextTrack?: { uri?: string; metadata?: Record<string, string> };
+          provider?: string;
+        };
+        nextTracks?: Array<{
+          contextTrack?: { uri?: string; metadata?: Record<string, string> };
+          provider?: string;
+        }>;
+      }
+    | undefined;
+
   namespace ContextMenu {
     type OnClickCallback = (uris: string[], uids?: string[], contextUri?: string) => void;
     type ShouldAddCallback = (uris: string[], uids?: string[], contextUri?: string) => boolean;
@@ -167,6 +180,9 @@ declare namespace Spicetify {
     LibraryAPI?: {
       getContents?: (options?: Record<string, any>) => Promise<any>;
       getAlbums?: (options?: Record<string, any>) => Promise<any>;
+      add?: (options: { uris: string[] }) => Promise<any>;
+      remove?: (options: { uris: string[] }) => Promise<any>;
+      contains?: (...uris: string[]) => Promise<boolean[]>;
       getEvents?: () => {
         addListener?: (event: string, cb: (...args: any[]) => void) => void;
         removeListener?: (event: string, cb: (...args: any[]) => void) => void;

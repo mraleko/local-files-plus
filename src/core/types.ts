@@ -156,3 +156,30 @@ export interface ArtistReleaseItem {
   year: string;
   imageUrl: string | null;
 }
+
+export interface ArtistNpvConcert {
+  id: string;
+  uri: string | null;
+  month: string;
+  day: string;
+  city: string;
+  subtitle: string;
+}
+
+export interface ArtistNpvMerch {
+  name: string;
+  imageUrl: string | null;
+  url: string | null;
+}
+
+export interface ArtistNpvProfile {
+  uri: string;
+  name: string;
+  verified: boolean;
+  monthlyListeners: number;
+  bio: string;
+  imageUrl: string | null;
+  isFollowing: boolean;
+  concerts: ArtistNpvConcert[];
+  merch: ArtistNpvMerch[];
+}

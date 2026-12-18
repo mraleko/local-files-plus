@@ -16,16 +16,23 @@ import {
 import {
   derivePrimaryArtistFromTracks,
   fetchArtistMoreReleases,
+  fetchArtistNpvProfile,
   fetchPlaylistDetails,
   getMosaicFallbackUrl,
   isLocalTrackUri,
   navigateToUri,
   normalizeImageUrl,
   playContext,
+  toggleFollowArtist,
   waitForSpicetify,
 } from "../core/spotifyApi";
 import { store } from "../core/storage";
-import type { ArtistReleaseItem, ArtistSegment, CustomAlbumConfig } from "../core/types";
+import type {
+  ArtistNpvProfile,
+  ArtistReleaseItem,
+  ArtistSegment,
+  CustomAlbumConfig,
+} from "../core/types";
 
 const EXT_STYLE_ID = "lfp-ext-styles";
 const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
@@ -68,6 +75,9 @@ const inFlightHeaderArtists = new Set<string>();
 // In-memory "More by <Artist>" releases cache keyed by Spotify artist URI
 const artistReleasesCache = new Map<string, ArtistReleaseItem[]>();
 const inFlightArtistReleases = new Set<string>();
+// In-memory Now Playing View artist profile cache for local files (About the artist, On tour, Merch)
+const artistNpvProfileCache = new Map<string, ArtistNpvProfile | null>();
+const inFlightArtistNpvProfiles = new Set<string>();
 let moreByResizeObserver: ResizeObserver | null = null;
 let observedMoreByEl: HTMLElement | null = null;
 let triggerEnhance: () => void = () => {};
@@ -456,6 +466,240 @@ body.lfp-custom-album-page .lfp-ext-view-as-first {
   color: var(--text-subdued, #b3b3b3);
 }
 
+/* Native-matching Now Playing View artist cards for local files (About the artist, On tour, Merch) */
+.lfp-ext-npv-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 16px;
+  margin-bottom: 16px;
+}
+
+.lfp-ext-npv-card {
+  border-radius: 8px;
+  background: var(--background-tinted-base, rgba(255, 255, 255, 0.07));
+  overflow: hidden;
+}
+
+.lfp-ext-npv-about-hero {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #282828;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.lfp-ext-npv-about-hero img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  display: block;
+}
+
+.lfp-ext-npv-about-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.45) 0%, rgba(0, 0, 0, 0) 48%);
+  pointer-events: none;
+}
+
+.lfp-ext-npv-about-label {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  z-index: 2;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+
+.lfp-ext-npv-card-body {
+  padding: 16px;
+}
+
+.lfp-ext-npv-card-heading {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--spice-text, #ffffff);
+  margin-bottom: 14px;
+}
+
+.lfp-ext-npv-artist-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lfp-ext-npv-artist-name {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--spice-text, #ffffff);
+  cursor: pointer;
+}
+
+.lfp-ext-npv-artist-name:hover {
+  text-decoration: underline;
+}
+
+.lfp-ext-npv-verified {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: #4cb3ff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lfp-ext-npv-listeners-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.lfp-ext-npv-listeners {
+  font-size: 0.9375rem;
+  line-height: 1.35;
+  color: var(--text-subdued, #b3b3b3);
+}
+
+.lfp-ext-npv-follow-btn {
+  flex-shrink: 0;
+  padding: 6px 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: transparent;
+  color: var(--spice-text, #ffffff);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease;
+}
+
+.lfp-ext-npv-follow-btn:hover {
+  border-color: #ffffff;
+  transform: scale(1.03);
+}
+
+.lfp-ext-npv-bio {
+  margin-top: 12px;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--text-subdued, #b3b3b3);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.lfp-ext-npv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lfp-ext-npv-tour-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 4px;
+  margin: -4px;
+  transition: background-color 0.15s ease;
+}
+
+.lfp-ext-npv-tour-row:hover,
+.lfp-ext-npv-merch-row:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.lfp-ext-npv-date-box {
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+  background: #121212;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 1.1;
+}
+
+.lfp-ext-npv-date-month {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--spice-text, #ffffff);
+}
+
+.lfp-ext-npv-date-day {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--spice-text, #ffffff);
+}
+
+.lfp-ext-npv-tour-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lfp-ext-npv-tour-city {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--spice-text, #ffffff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lfp-ext-npv-tour-sub {
+  font-size: 0.8125rem;
+  color: var(--text-subdued, #b3b3b3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lfp-ext-npv-merch-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 4px;
+  margin: -4px;
+  transition: background-color 0.15s ease;
+}
+
+.lfp-ext-npv-merch-img {
+  width: 48px;
+  height: 48px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: #282828;
+  flex-shrink: 0;
+}
+
+.lfp-ext-npv-merch-name {
+  font-size: 0.9375rem;
+  font-weight: 400;
+  color: var(--spice-text, #ffffff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Fallback overlay image when a local file has no embedded cover art in Now Playing */
 .lfp-ext-cover-overlay {
   position: absolute !important;
@@ -769,6 +1013,7 @@ function setupDelegatedLinkClicks(): void {
         store.clearLinkCache();
         headerArtistCache.clear();
         artistReleasesCache.clear();
+        artistNpvProfileCache.clear();
       }
 
       const linkEl = target?.closest?.("[data-lfp-uri]") as HTMLElement | null;
@@ -3260,7 +3505,7 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
     const val = (textNode.nodeValue ?? "").replace(/\s+/g, " ").trim();
     if (!val || val.length > 90) continue;
     const parent = textNode.parentElement;
-    if (!parent || parent.closest('[role="tab"]')) continue;
+    if (!parent || parent.closest('[role="tab"], [data-lfp-npv-cards="true"]')) continue;
 
     if (/^now playing$/i.test(val)) {
       if (!seenMarkerEls.has(parent)) {
@@ -3321,6 +3566,9 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
   );
 
   if (hasQueuePanel) {
+    rightSidebar
+      .querySelectorAll<HTMLElement>('[data-lfp-npv-cards="true"]')
+      .forEach((el) => el.remove());
     const provider = String(activeItem?.provider ?? "").toLowerCase();
     const itemMeta = activeItem?.metadata ?? {};
     const activeFromContext = Boolean(
@@ -3415,7 +3663,7 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
     return;
   }
 
-  // --- Mode B: Now Playing View panel (large square cover above active song title) ---
+  // --- Mode B: Now Playing View panel (large square cover + local-file artist cards + Next in queue) ---
   const legacyNpvImgs = Array.from(
     rightSidebar.querySelectorAll<HTMLImageElement>(
       '.main-nowPlayingView-nowPlayingWidget img, .main-nowPlayingView-coverArtContainer img, .main-nowPlayingView-coverArt img, [data-testid="NPV_Panel_OpenDiv"] [data-testid="cover-art-image"]'
@@ -3423,7 +3671,7 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
   ).filter(
     (img) =>
       !img.closest(
-        '[data-testid="artist-card"], .main-nowPlayingView-aboutArtist, .main-nowPlayingView-queue, [aria-label="Next in queue"]'
+        '[data-testid="artist-card"], .main-nowPlayingView-aboutArtist, .main-nowPlayingView-queue, [aria-label="Next in queue"], [data-lfp-npv-cards="true"]'
       )
   );
 
@@ -3435,7 +3683,7 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
     for (const img of allImgs) {
       if (
         img.closest(
-          '[data-testid="artist-card"], .main-nowPlayingView-aboutArtist, .main-nowPlayingView-queue, [aria-label="Next in queue"]'
+          '[data-testid="artist-card"], .main-nowPlayingView-aboutArtist, .main-nowPlayingView-queue, [aria-label="Next in queue"], [data-lfp-npv-cards="true"]'
         )
       ) {
         continue;
@@ -3460,6 +3708,19 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
     overriddenImgs.add(primaryNpvImg);
   }
 
+  const nextInQueueCard = findNpvNextInQueueCard(rightSidebar, primaryNpvImg);
+  if (nextInQueueCard) {
+    enhanceNpvNextInQueueCard(
+      nextInQueueCard,
+      contextPlaylistUri,
+      overriddenImgs,
+      syncQueueRowExplicit
+    );
+  }
+
+  // Render native-matching "About the artist", "On tour", and "Merch" cards for local files
+  renderLocalFileNpvArtistCards(rightSidebar, primaryNpvImg, nextInQueueCard, activeItem);
+
   rightSidebar
     .querySelectorAll<HTMLImageElement>("img[data-lfp-applied-cover]")
     .forEach((img) => {
@@ -3467,6 +3728,440 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
         applyCoverToImageElement(img, null);
       }
     });
+}
+
+function getLocalTrackArtistName(item: any): string {
+  if (!item) return "";
+  if (Array.isArray(item.artists) && item.artists.length > 0) {
+    const joined = item.artists
+      .map((a: any) => String(a?.name ?? "").trim())
+      .filter(Boolean)
+      .join(", ");
+    if (joined) return joined;
+  }
+  if (typeof item.metadata?.artist_name === "string" && item.metadata.artist_name.trim()) {
+    return item.metadata.artist_name.trim();
+  }
+  if (typeof item.uri === "string" && isLocalTrackUri(item.uri)) {
+    return parseLocalUri(item.uri)?.artist ?? "";
+  }
+  return "";
+}
+
+function findNpvNextInQueueCard(
+  rightSidebar: HTMLElement,
+  primaryNpvImg: HTMLImageElement | null
+): HTMLElement | null {
+  const walker = document.createTreeWalker(rightSidebar, NodeFilter.SHOW_TEXT);
+  let node: Text | null;
+  let headingEl: HTMLElement | null = null;
+  while ((node = walker.nextNode() as Text | null)) {
+    const val = (node.nodeValue ?? "").replace(/\s+/g, " ").trim();
+    if (/^next in queue$/i.test(val)) {
+      const parent = node.parentElement;
+      if (parent && !parent.closest('[data-lfp-npv-cards="true"]')) {
+        headingEl = parent;
+        break;
+      }
+    }
+  }
+  if (!headingEl) return null;
+
+  // Climb from "Next in queue" heading to the rounded card wrapper holding the next track row
+  let card: HTMLElement = headingEl;
+  while (card.parentElement && card.parentElement !== rightSidebar) {
+    const parent = card.parentElement;
+    if (primaryNpvImg && parent.contains(primaryNpvImg)) break;
+    if (parent.querySelector('[data-lfp-npv-cards="true"]')) break;
+    // Stop before absorbing another sibling card (About the artist / Merch / On tour / Credits)
+    const siblingCardText = (parent.textContent ?? "");
+    if (/\b(about the artist|on tour|merch|credits|related music videos)\b/i.test(siblingCardText)) {
+      break;
+    }
+    card = parent;
+    // Once card contains the 48x48 track image AND has rounded card styling, stop at the card shell
+    const hasTrackImg = Boolean(card.querySelector("img"));
+    const cs = getComputedStyle(card);
+    const radius = Number.parseFloat(cs.borderRadius || "0");
+    if (hasTrackImg && radius >= 6 && cs.backgroundColor !== "rgba(0, 0, 0, 0)") {
+      break;
+    }
+  }
+  return card;
+}
+
+function renderLocalFileNpvArtistCards(
+  rightSidebar: HTMLElement,
+  primaryNpvImg: HTMLImageElement | null,
+  nextInQueueCard: HTMLElement | null,
+  activeItem: any
+): void {
+  const isLocal = Boolean(
+    activeItem?.isLocal || (activeItem?.uri && isLocalTrackUri(activeItem.uri))
+  );
+
+  // Check whether Spotify already rendered a native "About the artist" card
+  let hasNativeAboutCard = false;
+  const checkWalker = document.createTreeWalker(rightSidebar, NodeFilter.SHOW_TEXT);
+  let checkNode: Text | null;
+  while ((checkNode = checkWalker.nextNode() as Text | null)) {
+    if (/^about the artist$/i.test((checkNode.nodeValue ?? "").trim())) {
+      const parent = checkNode.parentElement;
+      if (parent && !parent.closest('[data-lfp-npv-cards="true"]')) {
+        hasNativeAboutCard = true;
+        break;
+      }
+    }
+  }
+
+  const removeInjectedCards = () => {
+    rightSidebar
+      .querySelectorAll<HTMLElement>('[data-lfp-npv-cards="true"]')
+      .forEach((el) => el.remove());
+  };
+
+  if (!isLocal || hasNativeAboutCard) {
+    removeInjectedCards();
+    return;
+  }
+
+  const rawArtistName = getLocalTrackArtistName(activeItem);
+  if (!rawArtistName) {
+    removeInjectedCards();
+    return;
+  }
+
+  const resolved = getOrResolveHeaderArtist(rawArtistName);
+  const matchedArtist = resolved?.segments.find((s) => Boolean(s.uri)) ?? null;
+  if (!matchedArtist?.uri) {
+    removeInjectedCards();
+    return;
+  }
+
+  const artistUri = matchedArtist.uri;
+  const artistId = extractIdFromUri(artistUri);
+
+  // Fetch full artist NPV profile once per artist URI (cached in memory)
+  if (!artistNpvProfileCache.has(artistUri)) {
+    if (!inFlightArtistNpvProfiles.has(artistUri)) {
+      inFlightArtistNpvProfiles.add(artistUri);
+      void fetchArtistNpvProfile(artistUri, matchedArtist.text)
+        .then((profile) => {
+          artistNpvProfileCache.set(artistUri, profile);
+          triggerNowPlayingUpdate();
+        })
+        .catch(() => {
+          artistNpvProfileCache.set(artistUri, null);
+        })
+        .finally(() => {
+          inFlightArtistNpvProfiles.delete(artistUri);
+        });
+    }
+    return;
+  }
+
+  const profile = artistNpvProfileCache.get(artistUri);
+  if (!profile) {
+    removeInjectedCards();
+    return;
+  }
+
+  // Locate insertion point: right before "Next in queue" card (matching native Spotify NPV order)
+  let insertHost: HTMLElement | null = null;
+  let insertBeforeEl: HTMLElement | null = null;
+
+  if (nextInQueueCard?.parentElement) {
+    insertHost = nextInQueueCard.parentElement;
+    insertBeforeEl = nextInQueueCard;
+  } else if (primaryNpvImg) {
+    let topBlock: HTMLElement = primaryNpvImg;
+    while (
+      topBlock.parentElement &&
+      topBlock.parentElement !== rightSidebar &&
+      topBlock.parentElement.children.length <= 2
+    ) {
+      topBlock = topBlock.parentElement;
+    }
+    insertHost = topBlock.parentElement;
+    insertBeforeEl = null;
+  }
+
+  if (!insertHost) return;
+
+  let container = insertHost.querySelector<HTMLElement>(':scope > [data-lfp-npv-cards="true"]');
+  rightSidebar.querySelectorAll<HTMLElement>('[data-lfp-npv-cards="true"]').forEach((el) => {
+    if (el !== container) el.remove();
+  });
+
+  const sig = `${profile.uri}|${profile.isFollowing ? "1" : "0"}|${profile.concerts.length}|${profile.merch.length}`;
+  if (container && container.dataset.lfpNpvSig === sig) {
+    // Ensure it stays directly above Next in queue if Spotify re-mounted the queue card
+    if (insertBeforeEl && container.nextElementSibling !== insertBeforeEl) {
+      insertHost.insertBefore(container, insertBeforeEl);
+    }
+    return;
+  }
+
+  if (!container) {
+    container = document.createElement("div");
+    container.className = "lfp-ext-npv-cards";
+    container.dataset.lfpNpvCards = "true";
+    insertHost.insertBefore(container, insertBeforeEl);
+  } else if (insertBeforeEl && container.nextElementSibling !== insertBeforeEl) {
+    insertHost.insertBefore(container, insertBeforeEl);
+  }
+
+  container.dataset.lfpNpvSig = sig;
+  container.textContent = "";
+
+  // 1. "About the artist" card
+  const aboutCard = document.createElement("div");
+  aboutCard.className = "lfp-ext-npv-card";
+
+  if (profile.imageUrl) {
+    const hero = document.createElement("div");
+    hero.className = "lfp-ext-npv-about-hero";
+    hero.setAttribute("data-lfp-uri", profile.uri);
+
+    const img = document.createElement("img");
+    img.src = profile.imageUrl;
+    img.alt = profile.name;
+    hero.appendChild(img);
+
+    const label = document.createElement("div");
+    label.className = "lfp-ext-npv-about-label";
+    label.textContent = "About the artist";
+    hero.appendChild(label);
+
+    aboutCard.appendChild(hero);
+  }
+
+  const aboutBody = document.createElement("div");
+  aboutBody.className = "lfp-ext-npv-card-body";
+
+  if (!profile.imageUrl) {
+    const heading = document.createElement("div");
+    heading.className = "lfp-ext-npv-card-heading";
+    heading.textContent = "About the artist";
+    aboutBody.appendChild(heading);
+  }
+
+  const artistRow = document.createElement("div");
+  artistRow.className = "lfp-ext-npv-artist-row";
+
+  const nameEl = document.createElement("span");
+  nameEl.className = "lfp-ext-npv-artist-name";
+  nameEl.textContent = profile.name;
+  nameEl.setAttribute("data-lfp-uri", profile.uri);
+  artistRow.appendChild(nameEl);
+
+  if (profile.verified) {
+    const verifiedEl = document.createElement("span");
+    verifiedEl.className = "lfp-ext-npv-verified";
+    verifiedEl.setAttribute("title", "Verified Artist");
+    verifiedEl.innerHTML =
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M10.814.5a1.658 1.658 0 0 1 2.372 0l2.512 2.572 3.595-.043a1.658 1.658 0 0 1 1.678 1.678l-.043 3.595 2.572 2.512c.667.65.667 1.722 0 2.372l-2.572 2.512.043 3.595a1.658 1.658 0 0 1-1.678 1.678l-3.595-.043-2.512 2.572a1.658 1.658 0 0 1-2.372 0l-2.512-2.572-3.595.043a1.658 1.658 0 0 1-1.678-1.678l.043-3.595L.5 13.186a1.658 1.658 0 0 1 0-2.372l2.572-2.512-.043-3.595a1.658 1.658 0 0 1 1.678-1.678l3.595.043L10.814.5zm6.584 9.12a1 1 0 0 0-1.414-1.413l-6.011 6.01-1.894-1.893a1 1 0 0 0-1.414 1.414l3.308 3.308 7.425-7.425z"/></svg>';
+    artistRow.appendChild(verifiedEl);
+  }
+  aboutBody.appendChild(artistRow);
+
+  const listenersRow = document.createElement("div");
+  listenersRow.className = "lfp-ext-npv-listeners-row";
+
+  const listenersEl = document.createElement("div");
+  listenersEl.className = "lfp-ext-npv-listeners";
+  listenersEl.textContent =
+    profile.monthlyListeners > 0
+      ? `${profile.monthlyListeners.toLocaleString()} monthly listeners`
+      : "Artist";
+  listenersRow.appendChild(listenersEl);
+
+  const followBtn = document.createElement("button");
+  followBtn.type = "button";
+  followBtn.className = "lfp-ext-npv-follow-btn";
+  followBtn.textContent = profile.isFollowing ? "Following" : "Follow";
+  followBtn.addEventListener("click", async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const nextState = await toggleFollowArtist(profile.uri, profile.isFollowing);
+    profile.isFollowing = nextState;
+    followBtn.textContent = nextState ? "Following" : "Follow";
+  });
+  listenersRow.appendChild(followBtn);
+  aboutBody.appendChild(listenersRow);
+
+  if (profile.bio) {
+    const bioEl = document.createElement("div");
+    bioEl.className = "lfp-ext-npv-bio";
+    bioEl.textContent = profile.bio;
+    bioEl.setAttribute("data-lfp-uri", profile.uri);
+    aboutBody.appendChild(bioEl);
+  }
+
+  aboutCard.appendChild(aboutBody);
+  container.appendChild(aboutCard);
+
+  // 2. "On tour" card (only if artist has upcoming concerts)
+  if (profile.concerts.length > 0) {
+    const tourCard = document.createElement("div");
+    tourCard.className = "lfp-ext-npv-card";
+
+    const tourBody = document.createElement("div");
+    tourBody.className = "lfp-ext-npv-card-body";
+
+    const heading = document.createElement("div");
+    heading.className = "lfp-ext-npv-card-heading";
+    heading.textContent = "On tour";
+    tourBody.appendChild(heading);
+
+    const list = document.createElement("div");
+    list.className = "lfp-ext-npv-list";
+
+    for (const concert of profile.concerts) {
+      const row = document.createElement("div");
+      row.className = "lfp-ext-npv-tour-row";
+      row.setAttribute("data-lfp-uri", `/artist/${artistId}/concerts`);
+
+      const dateBox = document.createElement("div");
+      dateBox.className = "lfp-ext-npv-date-box";
+      const mEl = document.createElement("span");
+      mEl.className = "lfp-ext-npv-date-month";
+      mEl.textContent = concert.month;
+      const dEl = document.createElement("span");
+      dEl.className = "lfp-ext-npv-date-day";
+      dEl.textContent = concert.day;
+      dateBox.appendChild(mEl);
+      dateBox.appendChild(dEl);
+      row.appendChild(dateBox);
+
+      const info = document.createElement("div");
+      info.className = "lfp-ext-npv-tour-info";
+
+      const cityEl = document.createElement("div");
+      cityEl.className = "lfp-ext-npv-tour-city";
+      cityEl.textContent = concert.city;
+      info.appendChild(cityEl);
+
+      const artSub = document.createElement("div");
+      artSub.className = "lfp-ext-npv-tour-sub";
+      artSub.textContent = profile.name;
+      info.appendChild(artSub);
+
+      if (concert.subtitle) {
+        const timeSub = document.createElement("div");
+        timeSub.className = "lfp-ext-npv-tour-sub";
+        timeSub.textContent = concert.subtitle;
+        info.appendChild(timeSub);
+      }
+
+      row.appendChild(info);
+      list.appendChild(row);
+    }
+
+    tourBody.appendChild(list);
+    tourCard.appendChild(tourBody);
+    container.appendChild(tourCard);
+  }
+
+  // 3. "Merch" card (only if artist has merch items)
+  if (profile.merch.length > 0) {
+    const merchCard = document.createElement("div");
+    merchCard.className = "lfp-ext-npv-card";
+
+    const merchBody = document.createElement("div");
+    merchBody.className = "lfp-ext-npv-card-body";
+
+    const heading = document.createElement("div");
+    heading.className = "lfp-ext-npv-card-heading";
+    heading.textContent = "Merch";
+    merchBody.appendChild(heading);
+
+    const list = document.createElement("div");
+    list.className = "lfp-ext-npv-list";
+
+    for (const item of profile.merch) {
+      const row = document.createElement("div");
+      row.className = "lfp-ext-npv-merch-row";
+      row.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (item.url) {
+          window.open(item.url, "_blank", "noopener,noreferrer");
+        } else {
+          navigateToUri(`/artist/${artistId}/merch`);
+        }
+      });
+
+      if (item.imageUrl) {
+        const img = document.createElement("img");
+        img.className = "lfp-ext-npv-merch-img";
+        img.src = item.imageUrl;
+        img.alt = item.name;
+        row.appendChild(img);
+      }
+
+      const nameSpan = document.createElement("div");
+      nameSpan.className = "lfp-ext-npv-merch-name";
+      nameSpan.textContent = item.name;
+      row.appendChild(nameSpan);
+
+      list.appendChild(row);
+    }
+
+    merchBody.appendChild(list);
+    merchCard.appendChild(merchBody);
+    container.appendChild(merchCard);
+  }
+}
+
+function enhanceNpvNextInQueueCard(
+  nextInQueueCard: HTMLElement,
+  contextPlaylistUri: string | null,
+  overriddenImgs: Set<HTMLImageElement>,
+  syncQueueRowExplicit: (row: HTMLElement, show: boolean) => void
+): void {
+  const nextEntry = Spicetify.Queue?.nextTracks?.[0];
+  const nextUri = nextEntry?.contextTrack?.uri ?? "";
+  const nextProvider = String(nextEntry?.provider ?? "").toLowerCase();
+  const nextMeta = nextEntry?.contextTrack?.metadata ?? {};
+
+  const isNextFromContext = Boolean(
+    contextPlaylistUri &&
+      nextProvider !== "autoplay" &&
+      nextProvider !== "queue" &&
+      nextMeta.is_autoplay !== "true" &&
+      nextMeta.autoplay !== "true" &&
+      nextMeta.is_queued !== "true"
+  );
+
+  const knownTracks = contextPlaylistUri ? customAlbumTrackUris.get(contextPlaylistUri) : undefined;
+  const isNextInAlbum = Boolean(
+    contextPlaylistUri &&
+      isNextFromContext &&
+      (!knownTracks || !nextUri || knownTracks.has(nextUri))
+  );
+
+  const nextCoverUrl = isNextInAlbum ? getCoverUrlForCustomAlbum(contextPlaylistUri) : null;
+  const cardImg = nextInQueueCard.querySelector<HTMLImageElement>(
+    "img:not(.lfp-ext-cover-overlay)"
+  );
+
+  if (cardImg && nextCoverUrl) {
+    applyCoverToImageElement(cardImg, nextCoverUrl);
+    overriddenImgs.add(cardImg);
+  }
+
+  // Also sync Explicit (E) badge on the Next in queue track row for explicit albums/playlists
+  if (cardImg) {
+    const row = findRowForQueueImage(cardImg, nextInQueueCard, []);
+    const rowUri = getRowItemUri(row) ?? (nextUri || null);
+    const shouldExplicit = Boolean(
+      rowUri
+        ? store.isTrackExplicit(rowUri, isNextInAlbum ? contextPlaylistUri : null, false)
+        : isNextInAlbum && contextPlaylistUri && store.isPlaylistExplicit(contextPlaylistUri)
+    );
+    syncQueueRowExplicit(row, shouldExplicit);
+  }
 }
 
 /**
