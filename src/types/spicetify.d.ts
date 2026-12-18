@@ -163,6 +163,10 @@ declare namespace Spicetify {
     LibraryAPI?: {
       getContents?: (options?: Record<string, any>) => Promise<any>;
       getAlbums?: (options?: Record<string, any>) => Promise<any>;
+      getEvents?: () => {
+        addListener?: (event: string, cb: (...args: any[]) => void) => void;
+        removeListener?: (event: string, cb: (...args: any[]) => void) => void;
+      };
     };
     RootlistAPI?: {
       getContents?: (options?: Record<string, any>) => Promise<any>;

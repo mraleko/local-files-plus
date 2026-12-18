@@ -1,5 +1,13 @@
-export type LibrarySortOption = "recent" | "title" | "artist" | "year";
-export type LibraryFilterOption = "all" | "custom" | "spotify";
+export type LibrarySortOption = "recents" | "recent" | "title" | "artist" | "year";
+export type LibraryFilterOption = "all" | "albums" | "playlists" | "artists";
+export type LibraryItemKind =
+  | "album"
+  | "playlist"
+  | "artist"
+  | "local-files"
+  | "liked-songs"
+  | "show"
+  | "other";
 
 export interface CustomAlbumConfig {
   /** Canonical playlist URI: spotify:playlist:<id> */
@@ -71,6 +79,26 @@ export interface UnifiedAlbumCard {
   imageUrl: string | null;
   releaseYear: string;
   addedAt: number;
+  trackCount: number;
+  isCustomAlbum: boolean;
+  isExplicit: boolean;
+}
+
+export interface UnifiedLibraryItem {
+  id: string;
+  uri: string;
+  /** Exact position returned by Spotify's sidebar LibraryAPI ("Recents" order) */
+  sidebarIndex: number;
+  kind: LibraryItemKind;
+  name: string;
+  /** Primary creator/artist/owner label */
+  creatorName: string;
+  creatorUri?: string | null;
+  imageUrl: string | null;
+  releaseYear: string;
+  pinned: boolean;
+  addedAt: number;
+  lastPlayedAt: number;
   trackCount: number;
   isCustomAlbum: boolean;
   isExplicit: boolean;

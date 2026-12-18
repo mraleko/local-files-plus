@@ -17,7 +17,7 @@ const MAX_CACHE_ENTRIES = 2500;
 export const DEFAULT_SETTINGS: LocalFilesPlusSettings = {
   enableLocalLinks: true,
   enableNativePlaylistEnhancements: true,
-  defaultSort: "recent",
+  defaultSort: "recents",
   compactAlbumTracklist: true,
 };
 

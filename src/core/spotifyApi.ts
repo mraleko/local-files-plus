@@ -8,7 +8,9 @@ import {
   type ArtistCandidate,
 } from "./matching";
 import type {
+  LibraryItemKind,
   UnifiedAlbumCard,
+  UnifiedLibraryItem,
   UnifiedPlaylistDetails,
   UnifiedTrack,
   UnifiedTrackArtist,
@@ -44,6 +46,16 @@ export function navigateToUri(uri: string): void {
     return;
   }
 
+  if (uri === "spotify:collection:local-files" || uri.endsWith(":local-files")) {
+    Spicetify.Platform.History.push("/collection/local-files");
+    return;
+  }
+
+  if (uri === "spotify:collection:tracks" || /:collection(?::tracks)?$/.test(uri)) {
+    Spicetify.Platform.History.push("/collection/tracks");
+    return;
+  }
+
   const parts = uri.split(":");
   if (parts[0] === "spotify") {
     const type = parts[1];
@@ -58,6 +70,14 @@ export function navigateToUri(uri: string): void {
     }
     if ((type === "playlist" || parts[parts.length - 2] === "playlist") && id) {
       Spicetify.Platform.History.push(`/playlist/${id}`);
+      return;
+    }
+    if (type === "show" && id) {
+      Spicetify.Platform.History.push(`/show/${id}`);
+      return;
+    }
+    if (type === "folder" && id) {
+      Spicetify.Platform.History.push(`/folder/${id}`);
       return;
     }
   }
@@ -95,6 +115,204 @@ function extractYear(dateStr: unknown): string {
     return String((dateStr as { year?: unknown }).year ?? "");
   }
   return "";
+}
+
+function toTimestamp(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (val instanceof Date) return val.getTime() || 0;
+  if (typeof val === "string") {
+    const t = new Date(val).getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+  return 0;
+}
+
+function mapRawSidebarItem(item: any, index: number): UnifiedLibraryItem | null {
+  if (!item) return null;
+  const rawType = String(item.type ?? "").toLowerCase();
+  const rawUri = String(item.uri ?? "");
+  if (!rawUri) return null;
+
+  // Skip empty/structural items we cannot meaningfully open
+  if (rawType === "folder") return null;
+
+  let kind: LibraryItemKind = "other";
+  let canonicalUri = rawUri;
+  let name = String(item.name ?? "").trim();
+  let creatorName = "";
+  let creatorUri: string | null = null;
+  let trackCount = 0;
+
+  if (
+    rawType === "local-files" ||
+    rawUri === "spotify:collection:local-files" ||
+    rawUri.endsWith(":local-files")
+  ) {
+    kind = "local-files";
+    canonicalUri = "spotify:collection:local-files";
+    name = name || "Local Files";
+    creatorName = "Local Files";
+    trackCount = Number(item.totalLength ?? item.totalTracks ?? 0) || 0;
+  } else if (
+    rawType === "collection" ||
+    rawType === "liked-songs" ||
+    /:collection(?::tracks)?$/.test(rawUri)
+  ) {
+    kind = "liked-songs";
+    canonicalUri = "spotify:collection:tracks";
+    name = name || "Liked Songs";
+    creatorName = "Playlist";
+    trackCount = Number(item.totalLength ?? item.totalTracks ?? 0) || 0;
+  } else if (rawType === "album" || rawUri.startsWith("spotify:album:")) {
+    kind = "album";
+    const artists: any[] = Array.isArray(item.artists) ? item.artists : [];
+    creatorName =
+      artists.map((a) => a?.name).filter(Boolean).join(", ") || "Unknown Artist";
+    creatorUri = artists[0]?.uri ? String(artists[0].uri) : null;
+    trackCount = Number(item.totalTracks ?? item.tracks?.total ?? 0) || 0;
+  } else if (rawType === "artist" || rawUri.startsWith("spotify:artist:")) {
+    kind = "artist";
+    creatorName = "Artist";
+    creatorUri = rawUri;
+  } else if (rawType === "playlist" || rawUri.includes(":playlist:")) {
+    kind = "playlist";
+    canonicalUri = normalizePlaylistUri(rawUri) ?? rawUri;
+    creatorName = String(item.owner?.name ?? item.owner?.displayName ?? "").trim();
+    trackCount = Number(item.totalLength ?? item.tracks?.total ?? 0) || 0;
+  } else if (rawType === "show" || rawUri.startsWith("spotify:show:")) {
+    kind = "show";
+    creatorName = String(item.publisher ?? "").trim() || "Podcast";
+  } else {
+    return null;
+  }
+
+  return {
+    id: extractIdFromUri(canonicalUri) || `${kind}-${index}`,
+    uri: canonicalUri,
+    sidebarIndex: index,
+    kind,
+    name: name || "Untitled",
+    creatorName,
+    creatorUri,
+    imageUrl: pickImageUrl(item.images ?? item.coverArt ?? item.avatar),
+    releaseYear: extractYear(item.date ?? item.releaseDate ?? item.year),
+    pinned: Boolean(item.pinned),
+    addedAt: toTimestamp(item.addedAt),
+    lastPlayedAt: toTimestamp(item.lastPlayedAt),
+    trackCount,
+    isCustomAlbum: false,
+    isExplicit: Boolean(item.isExplicit ?? item.explicit),
+  };
+}
+
+const SIDEBAR_SORT_ORDER_ID: Record<string, string> = {
+  recents: "6", // Recents (pinned first, then most recently played / interacted)
+  recent: "1", // Recently added
+  title: "0", // Alphabetical
+  artist: "2", // Creator
+};
+
+/**
+ * Fetches the user's unified "Your Library" directly from Spotify's sidebar LibraryAPI
+ * using Spotify's own sort order IDs (`"6"` Recents, `"1"` Recently added, `"0"` Alphabetical,
+ * `"2"` Creator) — returning Albums, Playlists, Artists, Local Files, Liked Songs, etc.
+ */
+export async function fetchSidebarLibrary(
+  sortBy: string = "recents"
+): Promise<UnifiedLibraryItem[]> {
+  const libApi = Spicetify.Platform?.LibraryAPI;
+  const sortOrder = SIDEBAR_SORT_ORDER_ID[sortBy] ?? "6";
+
+  if (libApi?.getContents) {
+    const attempts: Array<Record<string, any>> = [
+      {
+        filters: [],
+        sortOrder,
+        limit: 500,
+        offset: 0,
+        includeLikedSongs: true,
+        includeLocalFiles: true,
+      },
+      {
+        filters: [],
+        sortOrder,
+        limit: 500,
+        offset: 0,
+      },
+      {
+        limit: 500,
+        offset: 0,
+      },
+    ];
+
+    for (const opts of attempts) {
+      try {
+        const res = await libApi.getContents(opts);
+        const rawItems: any[] = res?.items ?? [];
+        if (rawItems.length === 0) continue;
+
+        const mapped: UnifiedLibraryItem[] = [];
+        const seen = new Set<string>();
+        for (let i = 0; i < rawItems.length; i++) {
+          const entry = mapRawSidebarItem(rawItems[i], i);
+          if (!entry || seen.has(entry.uri)) continue;
+          seen.add(entry.uri);
+          mapped.push(entry);
+        }
+
+        if (mapped.length > 0) {
+          return mapped;
+        }
+      } catch (err) {
+        console.debug("[Local Files +] LibraryAPI.getContents attempt failed:", err);
+      }
+    }
+  }
+
+  // Fallback: merge saved albums + user playlists
+  const [albums, playlists] = await Promise.all([fetchSavedAlbums(), fetchUserPlaylists()]);
+  const combined: UnifiedLibraryItem[] = [];
+  let idx = 0;
+  for (const pl of playlists) {
+    combined.push({
+      id: pl.id,
+      uri: pl.uri,
+      sidebarIndex: idx++,
+      kind: "playlist",
+      name: pl.name,
+      creatorName: pl.ownerName,
+      creatorUri: null,
+      imageUrl: pl.imageUrl,
+      releaseYear: "",
+      pinned: false,
+      addedAt: pl.addedAt,
+      lastPlayedAt: 0,
+      trackCount: pl.trackCount,
+      isCustomAlbum: false,
+      isExplicit: false,
+    });
+  }
+  for (const al of albums) {
+    combined.push({
+      id: al.id,
+      uri: al.uri,
+      sidebarIndex: idx++,
+      kind: "album",
+      name: al.name,
+      creatorName: al.artistName,
+      creatorUri: al.artistUri ?? null,
+      imageUrl: al.imageUrl,
+      releaseYear: al.releaseYear,
+      pinned: false,
+      addedAt: al.addedAt,
+      lastPlayedAt: 0,
+      trackCount: al.trackCount,
+      isCustomAlbum: false,
+      isExplicit: al.isExplicit,
+    });
+  }
+  return combined;
 }
 
 /**

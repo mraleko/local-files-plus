@@ -211,6 +211,17 @@ body.lfp-hide-playlist-numbers [data-lfp-track-num="true"] {
   visibility: hidden !important;
   opacity: 0 !important;
 }
+
+/* Album-style compact tracklist: hide per-track cover thumbnails inside Custom Albums */
+body.lfp-custom-album-page [data-lfp-album-thumb="true"],
+body.lfp-custom-album-page .Root__main-view .main-trackList-rowImage,
+body.lfp-custom-album-page #main-view .main-trackList-rowImage,
+body.lfp-custom-album-page main .main-trackList-rowImage,
+body.lfp-custom-album-page .Root__main-view [role="grid"] [role="row"] [aria-colindex="2"] img,
+body.lfp-custom-album-page #main-view [role="grid"] [role="row"] [aria-colindex="2"] img,
+body.lfp-custom-album-page main [role="grid"] [role="row"] [aria-colindex="2"] img {
+  display: none !important;
+}
 `;
 
 function injectExtensionStyles(): void {
@@ -233,9 +244,15 @@ function isLocalFilesPage(): boolean {
   return getCurrentPath().startsWith("/collection/local-files");
 }
 
-function isAlbumOrPlaylistPage(): boolean {
+function isLibraryDestinationPage(): boolean {
   const path = getCurrentPath();
-  return path.startsWith("/album/") || path.startsWith("/playlist/");
+  return (
+    path.startsWith("/album/") ||
+    path.startsWith("/playlist/") ||
+    path.startsWith("/artist/") ||
+    path.startsWith("/collection/") ||
+    path.startsWith("/show/")
+  );
 }
 
 /**
@@ -438,13 +455,26 @@ function registerContextMenus(): void {
 }
 
 /**
- * Delegated click handler for all exact-match links annotated with `data-lfp-uri`.
+ * Delegated click handler for:
+ * 1. Exact-match links annotated with `data-lfp-uri`
+ * 2. Spotify's native Settings -> Storage -> "Clear cache" button (consolidates link cache clearing)
  */
 function setupDelegatedLinkClicks(): void {
   document.addEventListener(
     "click",
     (event) => {
       const target = event.target as HTMLElement | null;
+
+      // Consolidate exact-match link cache clearing with Spotify's native "Clear cache" button
+      const clickedButton = target?.closest?.("button") as HTMLButtonElement | null;
+      if (
+        clickedButton &&
+        getCurrentPath().startsWith("/preferences") &&
+        /^clear cache$/i.test((clickedButton.textContent ?? "").trim())
+      ) {
+        store.clearLinkCache();
+      }
+
       const linkEl = target?.closest?.("[data-lfp-uri]") as HTMLElement | null;
       if (!linkEl) return;
 
@@ -460,20 +490,20 @@ function setupDelegatedLinkClicks(): void {
 }
 
 /**
- * Injects a clean "← Albums" back button on both regular Spotify album pages and
- * custom album playlist pages when navigated from the Albums grid.
+ * Injects a clean "← Library" back button on album, playlist, artist, and collection
+ * pages when navigated from our full-page Library view.
  */
 function updateBackToAlbumsButton(): void {
   const existing = document.querySelector<HTMLButtonElement>(".lfp-ext-back-to-albums");
 
-  let fromAlbums = false;
+  let fromLibrary = false;
   try {
-    fromAlbums = sessionStorage.getItem(FROM_ALBUMS_SESSION_KEY) === "1";
+    fromLibrary = sessionStorage.getItem(FROM_ALBUMS_SESSION_KEY) === "1";
   } catch {
-    fromAlbums = false;
+    fromLibrary = false;
   }
 
-  if (!isAlbumOrPlaylistPage()) {
+  if (!isLibraryDestinationPage()) {
     if (existing) existing.remove();
     if (getCurrentPath() !== "/local-files-plus") {
       try {
@@ -485,15 +515,14 @@ function updateBackToAlbumsButton(): void {
     return;
   }
 
-  if (!fromAlbums) {
+  if (!fromLibrary) {
     if (existing) existing.remove();
     return;
   }
 
-  const host =
-    document.querySelector<HTMLElement>(
-      '[data-testid="album-page"], [data-testid="playlist-page"], .main-view-container__scroll-node-child main, .Root__main-view main'
-    );
+  const host = document.querySelector<HTMLElement>(
+    '[data-testid="album-page"], [data-testid="playlist-page"], [data-testid="artist-page"], .main-view-container__scroll-node-child main, .Root__main-view main, main'
+  );
   if (!host) return;
 
   if (existing && existing.parentElement === host) return;
@@ -502,7 +531,7 @@ function updateBackToAlbumsButton(): void {
   const btn = document.createElement("button");
   btn.className = "lfp-ext-back-to-albums";
   btn.type = "button";
-  btn.textContent = "← Albums";
+  btn.textContent = "← Library";
   btn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -521,8 +550,7 @@ function updateBackToAlbumsButton(): void {
  * Updates the native Spotify playlist header to display "Album" when marked as an album.
  */
 function enhancePlaylistHeader(playlistUri: string): void {
-  const settings = store.getState().settings;
-  const isAlbum = settings.enableNativePlaylistEnhancements && store.isCustomAlbum(playlistUri);
+  const isAlbum = store.isCustomAlbum(playlistUri);
 
   // Locate header entity type text ("Public Playlist" / "Private Playlist" / "Playlist")
   const headerRoot = document.querySelector<HTMLElement>(
@@ -608,9 +636,13 @@ function enhanceLibrarySidebar(): void {
       }
     }
 
-    // Walk text nodes in the row to update or restore "Playlist" -> "Album" cleanly without touching SVG pin icons
+    // Walk text nodes in the row to update or restore "Playlist • Owner" -> "Album • Artist"
+    // without touching SVG pin icons (handles both single-node and split-node Spotify sidebar layouts).
     const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
     let node: Text | null;
+    let sawPlaylistType = false;
+    let replacedOwner = false;
+
     while ((node = walker.nextNode() as Text | null)) {
       const current = node.nodeValue ?? "";
       const orig = sidebarOriginalText.get(node);
@@ -620,24 +652,31 @@ function enhanceLibrarySidebar(): void {
         const base = orig ?? current;
 
         if (/\bPlaylist\b/.test(base)) {
-          if (!orig) sidebarOriginalText.set(node, current);
+          if (orig === undefined) sidebarOriginalText.set(node, current);
+          sawPlaylistType = true;
           let nextText = base.replace(/\bPlaylist\b/, "Album");
-          // If this text node includes "• Owner", replace Owner with derived artist
-          if (artistLabel && /\s*•\s*.+/.test(nextText)) {
+          // Single text node case: "Playlist • Alec"
+          if (artistLabel && /\s*•\s*\S+/.test(nextText)) {
             nextText = nextText.replace(/(\s*•\s*).+$/, `$1${artistLabel}`);
+            replacedOwner = true;
           }
           if (node.nodeValue !== nextText) {
             node.nodeValue = nextText;
           }
-        } else if (
-          artistLabel &&
-          orig &&
-          node.parentElement?.closest('[id^="listrow-subtitle-"]')
-        ) {
-          // Restore/update owner text node if split across separate spans
-          if (node.nodeValue !== artistLabel) {
-            node.nodeValue = artistLabel;
+        } else if (sawPlaylistType && !replacedOwner && artistLabel) {
+          const trimmedBase = base.trim();
+          // Skip standalone bullet separator nodes like " • "
+          if (!trimmedBase || trimmedBase === "•" || trimmedBase === "·") {
+            continue;
           }
+          if (orig === undefined) sidebarOriginalText.set(node, current);
+          const nextText = /^(\s*[•·]\s*).+/.test(base)
+            ? base.replace(/^(\s*[•·]\s*).+$/, `$1${artistLabel}`)
+            : artistLabel;
+          if (node.nodeValue !== nextText) {
+            node.nodeValue = nextText;
+          }
+          replacedOwner = true;
         }
       } else if (orig !== undefined) {
         // Restore original text if album mode was toggled OFF
@@ -1173,23 +1212,51 @@ function setElementExplicitBadge(targetEl: HTMLElement, show: boolean): void {
 }
 
 /**
- * Toggles track numbering visibility: regular playlists hide numbers,
- * while playlists marked as Custom Albums (and native Spotify Albums) show 1, 2, 3...
+ * Toggles page-level body classes for playlists:
+ * - Regular playlists hide track numbers (`lfp-hide-playlist-numbers`).
+ * - Custom Albums show track numbers and hide per-track cover thumbnails (`lfp-custom-album-page`).
  */
 function updatePlaylistNumberingVisibility(): void {
   const playlistUri = getCurrentPlaylistUriFromPath();
-  const isNormalPlaylist = Boolean(playlistUri && !store.isCustomAlbum(playlistUri));
+  const isCustomAlbum = Boolean(playlistUri && store.isCustomAlbum(playlistUri));
+  const isNormalPlaylist = Boolean(playlistUri && !isCustomAlbum);
   document.body.classList.toggle("lfp-hide-playlist-numbers", isNormalPlaylist);
+  document.body.classList.toggle("lfp-custom-album-page", isCustomAlbum);
+}
+
+/**
+ * Tags the per-track cover art thumbnail element (or fallback cover wrapper) inside column 2
+ * so Custom Albums hide per-track thumbnails cleanly like native Spotify albums.
+ */
+function tagRowCoverThumbnail(row: HTMLElement, artistEl: HTMLElement): void {
+  const col2 = row.querySelector<HTMLElement>('[aria-colindex="2"]');
+  if (!col2) return;
+
+  for (const child of Array.from(col2.children) as HTMLElement[]) {
+    // Stop at the child that holds the track title & artist text
+    if (child === artistEl || child.contains(artistEl)) break;
+
+    const hasNoText = getCleanText(child).length === 0;
+    const isMediaOrFallback =
+      child.tagName === "IMG" ||
+      child.classList.contains("main-trackList-rowImage") ||
+      Boolean(child.querySelector("img, svg")) ||
+      hasNoText;
+
+    if (isMediaOrFallback && hasNoText) {
+      child.dataset.lfpAlbumThumb = "true";
+    }
+  }
 }
 
 /**
  * Enhances all currently rendered track rows on Playlist pages and Local Files pages:
  * 1. Marks numeric index spans in column 1 so regular playlists hide numbers cleanly.
- * 2. Injects Explicit (E) badges directly inline before the artist name.
- * 3. Turns exact-matching local file artist & album text into clickable Spotify links.
+ * 2. Hides per-track cover thumbnails inside Custom Albums (album-style compact tracklist).
+ * 3. Injects Explicit (E) badges directly inline before the artist name.
+ * 4. Turns exact-matching local file artist & album text into clickable Spotify links.
  */
 function enhanceVisibleTrackRows(): void {
-  const settings = store.getState().settings;
   const playlistUri = getCurrentPlaylistUriFromPath();
   const onLocalFiles = isLocalFilesPage();
 
@@ -1197,6 +1264,7 @@ function enhanceVisibleTrackRows(): void {
 
   if (!playlistUri && !onLocalFiles) return;
 
+  const isCustomAlbum = Boolean(playlistUri && store.isCustomAlbum(playlistUri));
   if (playlistUri) {
     enhancePlaylistHeader(playlistUri);
   }
@@ -1204,11 +1272,7 @@ function enhanceVisibleTrackRows(): void {
   // Sample native Spotify Explicit badge styles whenever one is rendered on screen
   syncNativeExplicitBadgeStyle();
 
-  const forceExplicit =
-    Boolean(playlistUri) &&
-    settings.enableNativePlaylistEnhancements &&
-    store.isPlaylistExplicit(playlistUri!);
-
+  const forceExplicit = Boolean(playlistUri) && store.isPlaylistExplicit(playlistUri!);
   const rows = getVisibleTrackRows();
 
   for (const row of rows) {
@@ -1236,20 +1300,21 @@ function enhanceVisibleTrackRows(): void {
     const artistEl = findRowArtistElement(row);
     if (!artistEl) continue;
 
-    // --- 1. Explicit (E) badge injection (playlist-wide + per-track overrides) ---
+    // --- 1. Tag per-track cover thumbnail in col 2 so Custom Albums hide it cleanly ---
+    if (isCustomAlbum) {
+      tagRowCoverThumbnail(row, artistEl);
+    }
+
+    // --- 2. Explicit (E) badge injection (playlist-wide + per-track overrides) ---
     const rowTrackUri = getRowItemUri(row);
-    const shouldBeExplicit =
-      settings.enableNativePlaylistEnhancements &&
-      (rowTrackUri
-        ? store.isTrackExplicit(rowTrackUri, playlistUri, false)
-        : forceExplicit);
+    const shouldBeExplicit = rowTrackUri
+      ? store.isTrackExplicit(rowTrackUri, playlistUri, false)
+      : forceExplicit;
 
     const hasNativeExplicit = hasNativeExplicitBadge(row);
     setRowExplicitBadge(row, artistEl, shouldBeExplicit && !hasNativeExplicit);
 
-    // --- 2. Exact-match local file artist & album links ---
-    if (!settings.enableLocalLinks) continue;
-
+    // --- 3. Exact-match local file artist & album links ---
     const rowArtistText = getCleanText(artistEl);
     if (!artistEl.querySelector("a") && !artistEl.closest("a")) {
       void enhanceLocalArtistElement(artistEl);
@@ -1336,7 +1401,6 @@ function findNowPlayingArtistElement(widget: HTMLElement): HTMLElement | null {
  * (without adding an Explicit E badge in the bottom-left player).
  */
 function enhanceNowPlayingBar(): void {
-  const settings = store.getState().settings;
   const item = Spicetify.Player?.data?.item;
 
   const widget = document.querySelector<HTMLElement>(
@@ -1352,8 +1416,6 @@ function enhanceNowPlayingBar(): void {
   if (artistEl.parentElement) {
     setElementExplicitBadge(artistEl.parentElement, false);
   }
-
-  if (!settings.enableLocalLinks) return;
 
   const hasNativeLink = Boolean(artistEl.querySelector("a") || artistEl.closest("a"));
   if (hasNativeLink) {

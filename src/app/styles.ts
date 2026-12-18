@@ -96,81 +96,122 @@ const APP_CSS = `
 
 .lfp-toolbar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 24px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.lfp-filter-pills {
+.lfp-search-wrap {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
-.lfp-pill {
-  border: none;
-  border-radius: 999px;
-  padding: 7px 14px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--spice-text, #ffffff);
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.lfp-pill:hover {
-  background: rgba(255, 255, 255, 0.15);
-}
-
-.lfp-pill.active {
-  background: var(--spice-text, #ffffff);
-  color: #000000;
-}
-
-.lfp-toolbar-right {
-  display: flex;
+.lfp-search-icon {
+  position: absolute;
+  left: 12px;
+  color: var(--spice-subtext, #b3b3b3);
+  pointer-events: none;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
 }
 
 .lfp-search-input {
   background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid transparent;
   border-radius: 999px;
-  padding: 8px 14px;
+  padding: 8px 14px 8px 36px;
   font-size: 13px;
   color: var(--spice-text, #ffffff);
-  width: 220px;
+  width: 240px;
   outline: none;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
+.lfp-search-input::placeholder {
+  color: var(--spice-subtext, #b3b3b3);
+}
+
 .lfp-search-input:focus {
-  border-color: rgba(255, 255, 255, 0.35);
+  border-color: rgba(255, 255, 255, 0.28);
   background: rgba(255, 255, 255, 0.12);
 }
 
-.lfp-select {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px;
-  padding: 7px 12px;
-  font-size: 13px;
-  color: var(--spice-text, #ffffff);
-  outline: none;
-  cursor: pointer;
+/* ---------- Native Spotify Sidebar-Style Sort Dropdown ---------- */
+.lfp-sort-menu-wrap {
+  position: relative;
 }
 
-.lfp-select option {
-  background: #1e1e1e;
-  color: #ffffff;
+.lfp-sort-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  color: var(--spice-subtext, #b3b3b3);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.lfp-sort-trigger:hover,
+.lfp-sort-trigger[aria-expanded="true"] {
+  color: var(--spice-text, #ffffff);
+}
+
+.lfp-sort-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 196px;
+  padding: 4px;
+  border-radius: 6px;
+  background: #282828;
+  box-shadow: 0 16px 24px rgba(0, 0, 0, 0.45), 0 6px 8px rgba(0, 0, 0, 0.3);
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+}
+
+.lfp-sort-popover-heading {
+  padding: 10px 12px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--spice-subtext, #b3b3b3);
+  user-select: none;
+}
+
+.lfp-sort-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.lfp-sort-option:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.lfp-sort-option.active {
+  color: var(--spice-button, #1db954);
+  font-weight: 500;
 }
 
 /* ---------- Full-Page Apple Music-Style Album Grid ---------- */
@@ -204,6 +245,29 @@ const APP_CSS = `
   background: rgba(255, 255, 255, 0.06);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
   margin-bottom: 10px;
+}
+
+.lfp-cover-wrap--artist {
+  border-radius: 50%;
+}
+
+.lfp-cover-local-files {
+  background: linear-gradient(135deg, #006450 0%, #1db954 100%);
+  color: #ffffff;
+}
+
+.lfp-cover-liked-songs {
+  background: linear-gradient(135deg, #450af5 0%, #8e8ee5 60%, #c4efd9 100%);
+  color: #ffffff;
+}
+
+.lfp-pin-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--spice-button, #1db954);
+  margin-right: 5px;
+  vertical-align: -2px;
+  flex-shrink: 0;
 }
 
 .lfp-cover-img {
@@ -276,6 +340,8 @@ const APP_CSS = `
 }
 
 .lfp-card-subtitle {
+  display: flex;
+  align-items: center;
   font-size: 13px;
   color: var(--spice-subtext, #b3b3b3);
   white-space: nowrap;
@@ -283,6 +349,12 @@ const APP_CSS = `
   text-overflow: ellipsis;
   margin-top: 2px;
   line-height: 1.35;
+}
+
+.lfp-card-subtitle-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------- Explicit Badge (Native Spotify Look) ---------- */

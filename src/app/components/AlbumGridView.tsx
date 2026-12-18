@@ -1,30 +1,66 @@
 import {
   derivePrimaryArtistFromTracks,
   fetchPlaylistDetails,
-  fetchSavedAlbums,
+  fetchSidebarLibrary,
   fetchUserPlaylists,
   navigateToUri,
   playContext,
   type PlaylistSummary,
 } from "../../core/spotifyApi";
 import { store } from "../../core/storage";
-import type {
-  LibraryFilterOption,
-  LibrarySortOption,
-  UnifiedAlbumCard,
-} from "../../core/types";
+import type { LibrarySortOption, UnifiedLibraryItem } from "../../core/types";
 import { ExactArtistLinks } from "./ExactArtistText";
-import { AddCustomAlbumModal, SettingsModal } from "./Modals";
 
 const React = Spicetify.React;
 
 export const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
+
+const SORT_OPTIONS: Array<{ value: LibrarySortOption; label: string }> = [
+  { value: "recents", label: "Recents" },
+  { value: "recent", label: "Recently added" },
+  { value: "title", label: "Alphabetical" },
+  { value: "artist", label: "Creator" },
+];
 
 function PlayIcon({ size = 18 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
       <path d="M7.05 3.606l13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z" />
     </svg>
+  );
+}
+
+function SearchIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M7 1.75a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5zM.25 7a6.75 6.75 0 1 1 12.096 4.12l3.184 3.185a.75.75 0 1 1-1.06 1.06L11.304 12.2A6.75 6.75 0 0 1 .25 7z" />
+    </svg>
+  );
+}
+
+function SortListIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M15 14.5H5V13h10v1.5zm0-5.75H5v-1.5h10v1.5zM15 3H5V1.5h10V3zM3 3H1V1.5h2V3zm0 5.75H1v-1.5h2v1.5zm0 5.75H1V13h2v1.5z" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M15.53 2.47a.75.75 0 0 1 0 1.06L4.907 14.153.47 9.716a.75.75 0 0 1 1.06-1.06l3.377 3.376L14.47 2.47a.75.75 0 0 1 1.06 0z" />
+    </svg>
+  );
+}
+
+function PinIcon() {
+  return (
+    <span className="lfp-pin-icon" title="Pinned">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+        <path d="M8.822.797a2.72 2.72 0 0 1 3.847 0l2.534 2.533a2.72 2.72 0 0 1 0 3.848l-3.678 3.678-1.337 4.988-4.486-4.486L1.28 15.78a.75.75 0 0 1-1.06-1.06l4.422-4.422L.156 5.812l4.987-1.337L8.822.797z" />
+      </svg>
+    </span>
   );
 }
 
@@ -45,18 +81,48 @@ function MusicNoteIcon() {
   );
 }
 
+function FolderIcon() {
+  return (
+    <svg width="48" height="48" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z" />
+    </svg>
+  );
+}
+
+function HeartIcon() {
+  return (
+    <svg width="48" height="48" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+    </svg>
+  );
+}
+
+function ArtistPlaceholderIcon() {
+  return (
+    <svg width="48" height="48" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 12c2.7 0 4.8-2.1 4.8-4.8S14.7 2.4 12 2.4 7.2 4.5 7.2 7.2 9.3 12 12 12zm0 2.4c-3.2 0-9.6 1.6-9.6 4.8v2.4h19.2v-2.4c0-3.2-6.4-4.8-9.6-4.8z" />
+    </svg>
+  );
+}
+
+function normalizeSortSetting(value: LibrarySortOption | string | undefined): LibrarySortOption {
+  if (value === "recents" || value === "recent" || value === "title" || value === "artist") {
+    return value;
+  }
+  return "recents";
+}
+
 export function AlbumGridView() {
   const [state, setState] = React.useState(() => store.getState());
-  const [spotifyAlbums, setSpotifyAlbums] = React.useState<UnifiedAlbumCard[]>([]);
+  const [rawLibrary, setRawLibrary] = React.useState<UnifiedLibraryItem[]>([]);
   const [playlists, setPlaylists] = React.useState<PlaylistSummary[]>([]);
   const [loading, setLoading] = React.useState(true);
-  const [filter, setFilter] = React.useState<LibraryFilterOption>("all");
-  const [sortBy, setSortBy] = React.useState<LibrarySortOption>(
-    () => store.getState().settings.defaultSort
+  const [sortBy, setSortBy] = React.useState<LibrarySortOption>(() =>
+    normalizeSortSetting(store.getState().settings.defaultSort)
   );
+  const [sortMenuOpen, setSortMenuOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
-  const [showAddModal, setShowAddModal] = React.useState(false);
-  const [showSettings, setShowSettings] = React.useState(false);
+  const sortMenuRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => store.subscribe(setState), []);
 
@@ -68,24 +134,68 @@ export function AlbumGridView() {
     }
   }, []);
 
+  // Close sort popover on outside click or Escape
   React.useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
+    if (!sortMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+        setSortMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSortMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sortMenuOpen]);
 
-    Promise.all([fetchSavedAlbums(), fetchUserPlaylists()])
-      .then(([albums, pls]) => {
-        if (cancelled) return;
-        setSpotifyAlbums(albums);
+  const loadLibrary = React.useCallback(
+    async (sort: LibrarySortOption, showSpinner: boolean) => {
+      if (showSpinner) setLoading(true);
+      try {
+        const [items, pls] = await Promise.all([
+          fetchSidebarLibrary(sort),
+          fetchUserPlaylists(),
+        ]);
+        setRawLibrary(items);
         setPlaylists(pls);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      } finally {
+        if (showSpinner) setLoading(false);
+      }
+    },
+    []
+  );
+
+  React.useEffect(() => {
+    void loadLibrary(sortBy, rawLibrary.length === 0);
+
+    // Stay live-synced with Spotify's sidebar LibraryAPI ("Recents" updates on play, pin, save, follow)
+    const onLibraryUpdate = () => {
+      void loadLibrary(sortBy, false);
+    };
+
+    const libEvents = Spicetify.Platform?.LibraryAPI?.getEvents?.();
+    libEvents?.addListener?.("update", onLibraryUpdate);
+
+    let songChangeTimer: number | null = null;
+    const onSongChange = () => {
+      if (songChangeTimer !== null) window.clearTimeout(songChangeTimer);
+      songChangeTimer = window.setTimeout(() => {
+        void loadLibrary(sortBy, false);
+      }, 900);
+    };
+    Spicetify.Player?.addEventListener?.("songchange", onSongChange);
 
     return () => {
-      cancelled = true;
+      libEvents?.removeListener?.("update", onLibraryUpdate);
+      Spicetify.Player?.removeEventListener?.("songchange", onSongChange);
+      if (songChangeTimer !== null) window.clearTimeout(songChangeTimer);
     };
-  }, []);
+  }, [sortBy, loadLibrary]);
 
   // Derive & cache primary artist + playlist title for custom albums so the grid and sidebar show the real artist
   const customAlbumUrisKey = React.useMemo(
@@ -133,221 +243,295 @@ export function AlbumGridView() {
     };
   }, [customAlbumUrisKey, playlists]);
 
-  // Combine saved Spotify albums + playlists marked as Custom Albums
-  const allAlbums = React.useMemo<UnifiedAlbumCard[]>(() => {
+  // Overlay Custom Album flags onto the live sidebar items (preserving exact Spotify sidebar sort order!)
+  const libraryItems = React.useMemo<UnifiedLibraryItem[]>(() => {
     const playlistByUri = new Map(playlists.map((p) => [p.uri, p]));
-    const customCards: UnifiedAlbumCard[] = [];
+    const seenUris = new Set<string>();
 
+    const merged = rawLibrary.map((item) => {
+      seenUris.add(item.uri);
+      if (item.kind === "playlist") {
+        const cfg = state.albums[item.uri];
+        if (cfg?.isAlbum) {
+          return {
+            ...item,
+            kind: "album" as const,
+            isCustomAlbum: true,
+            isExplicit: cfg.isExplicit,
+            name: item.name || cfg.cachedName || "Custom Album",
+            creatorName:
+              cfg.customArtist || cfg.derivedArtist || item.creatorName || "Local Files",
+            creatorUri: null,
+            releaseYear: cfg.releaseYear ?? item.releaseYear,
+          };
+        }
+      }
+      return item;
+    });
+
+    // Include any marked Custom Album not returned in the first sidebar page (e.g. inside a folder)
+    let extraIndex = merged.length;
     for (const cfg of Object.values(state.albums)) {
-      if (!cfg.isAlbum) continue;
+      if (!cfg.isAlbum || seenUris.has(cfg.playlistUri)) continue;
       const pl = playlistByUri.get(cfg.playlistUri);
       const id = cfg.playlistUri.split(":").pop() ?? cfg.playlistUri;
-
-      customCards.push({
+      merged.push({
         id,
         uri: cfg.playlistUri,
+        sidebarIndex: extraIndex++,
+        kind: "album",
         name: pl?.name ?? cfg.cachedName ?? "Custom Album",
-        artistName: cfg.customArtist || cfg.derivedArtist || pl?.ownerName || "Local Files",
-        artistUri: null,
+        creatorName: cfg.customArtist || cfg.derivedArtist || pl?.ownerName || "Local Files",
+        creatorUri: null,
         imageUrl: pl?.imageUrl ?? null,
         releaseYear: cfg.releaseYear ?? "",
+        pinned: false,
         addedAt: cfg.createdAt || pl?.addedAt || 0,
+        lastPlayedAt: 0,
         trackCount: pl?.trackCount ?? 0,
         isCustomAlbum: true,
         isExplicit: cfg.isExplicit,
       });
     }
 
-    return [...customCards, ...spotifyAlbums];
-  }, [spotifyAlbums, playlists, state.albums]);
+    return merged;
+  }, [rawLibrary, playlists, state.albums]);
 
-  const visibleAlbums = React.useMemo(() => {
+  const visibleItems = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const filtered = q
+      ? libraryItems.filter(
+          (item) =>
+            item.name.toLowerCase().includes(q) ||
+            item.creatorName.toLowerCase().includes(q)
+        )
+      : libraryItems;
 
-    const filtered = allAlbums.filter((album) => {
-      if (filter === "custom" && !album.isCustomAlbum) return false;
-      if (filter === "spotify" && album.isCustomAlbum) return false;
-      if (q) {
-        return (
-          album.name.toLowerCase().includes(q) ||
-          album.artistName.toLowerCase().includes(q) ||
-          album.releaseYear.includes(q)
-        );
-      }
-      return true;
-    });
+    // For Creator sort, respect custom album artists (while keeping pinned items first like Spotify's sidebar)
+    if (sortBy === "artist") {
+      return [...filtered].sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        if (a.pinned && b.pinned) return a.sidebarIndex - b.sidebarIndex;
+        const creatorA = a.kind === "artist" ? a.name : a.creatorName || a.name;
+        const creatorB = b.kind === "artist" ? b.name : b.creatorName || b.name;
+        const cmp = creatorA.localeCompare(creatorB, undefined, { sensitivity: "base" });
+        return cmp !== 0 ? cmp : a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+      });
+    }
 
-    return [...filtered].sort((a, b) => {
-      if (sortBy === "title") return a.name.localeCompare(b.name);
-      if (sortBy === "artist") {
-        const cmp = a.artistName.localeCompare(b.artistName);
-        return cmp !== 0 ? cmp : a.name.localeCompare(b.name);
-      }
-      if (sortBy === "year") {
-        return (b.releaseYear || "0000").localeCompare(a.releaseYear || "0000");
-      }
-      return (b.addedAt || 0) - (a.addedAt || 0);
-    });
-  }, [allAlbums, filter, sortBy, searchQuery]);
-
-  const customCount = React.useMemo(
-    () => allAlbums.filter((a) => a.isCustomAlbum).length,
-    [allAlbums]
-  );
+    // Recents, Recently added, and Alphabetical use Spotify's exact sidebar LibraryAPI order
+    return [...filtered].sort((a, b) => a.sidebarIndex - b.sidebarIndex);
+  }, [libraryItems, searchQuery, sortBy]);
 
   const handleSortChange = (nextSort: LibrarySortOption) => {
     setSortBy(nextSort);
+    setSortMenuOpen(false);
     store.updateSettings({ defaultSort: nextSort });
   };
 
-  const handleOpenAlbum = (album: UnifiedAlbumCard) => {
+  const handleOpenItem = (item: UnifiedLibraryItem) => {
     try {
       sessionStorage.setItem(FROM_ALBUMS_SESSION_KEY, "1");
     } catch {
       // Ignore
     }
-    // Always open the regular native Spotify screen (/album/<id> or /playlist/<id>)
-    navigateToUri(album.uri);
+    navigateToUri(item.uri);
+  };
+
+  const currentSortLabel =
+    SORT_OPTIONS.find((o) => o.value === sortBy)?.label ?? "Recents";
+
+  const renderCardSubtitle = (item: UnifiedLibraryItem) => {
+    if (item.kind === "artist") {
+      return <span className="lfp-card-subtitle-text">Artist</span>;
+    }
+
+    if (item.kind === "local-files" || item.kind === "liked-songs") {
+      return (
+        <span className="lfp-card-subtitle-text">
+          Playlist{item.trackCount > 0 ? ` • ${item.trackCount} songs` : ""}
+        </span>
+      );
+    }
+
+    if (item.kind === "album") {
+      const artistNode = (
+        <ExactArtistLinks
+          artists={[{ name: item.creatorName, uri: item.creatorUri ?? null }]}
+          enableLocalLinks={true}
+        />
+      );
+      return (
+        <span className="lfp-card-subtitle-text">
+          Album{item.creatorName ? <> • {artistNode}</> : null}
+        </span>
+      );
+    }
+
+    if (item.kind === "playlist") {
+      return (
+        <span className="lfp-card-subtitle-text">
+          Playlist{item.creatorName ? ` • ${item.creatorName}` : ""}
+        </span>
+      );
+    }
+
+    return (
+      <span className="lfp-card-subtitle-text">
+        {item.creatorName || "Library"}
+      </span>
+    );
+  };
+
+  const renderCoverPlaceholder = (item: UnifiedLibraryItem) => {
+    if (item.kind === "local-files") {
+      return (
+        <div className="lfp-cover-placeholder lfp-cover-local-files">
+          <FolderIcon />
+        </div>
+      );
+    }
+    if (item.kind === "liked-songs") {
+      return (
+        <div className="lfp-cover-placeholder lfp-cover-liked-songs">
+          <HeartIcon />
+        </div>
+      );
+    }
+    if (item.kind === "artist") {
+      return (
+        <div className="lfp-cover-placeholder">
+          <ArtistPlaceholderIcon />
+        </div>
+      );
+    }
+    return (
+      <div className="lfp-cover-placeholder">
+        <MusicNoteIcon />
+      </div>
+    );
   };
 
   return (
     <div className="lfp-root">
-      <div className="lfp-library-header">
-        <div className="lfp-title-group">
-          <h1>Albums</h1>
-          <p className="lfp-title-subtitle">
-            {allAlbums.length} {allAlbums.length === 1 ? "album" : "albums"} in your library
-            {customCount > 0 ? ` • ${customCount} custom` : ""}
-          </p>
-        </div>
-
-        <div className="lfp-header-actions">
-          <button
-            className="lfp-btn lfp-btn-primary"
-            onClick={() => setShowAddModal(true)}
-          >
-            + Mark Playlist as Album
-          </button>
-          <button className="lfp-btn" onClick={() => setShowSettings(true)}>
-            Settings
-          </button>
-        </div>
-      </div>
-
       <div className="lfp-toolbar">
-        <div className="lfp-filter-pills">
-          {(
-            [
-              ["all", "All Albums"],
-              ["custom", `Custom Albums (${customCount})`],
-              ["spotify", "Spotify Albums"],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              className={`lfp-pill ${filter === key ? "active" : ""}`}
-              onClick={() => setFilter(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <div className="lfp-toolbar-right">
+        <div className="lfp-search-wrap">
+          <span className="lfp-search-icon">
+            <SearchIcon />
+          </span>
           <input
             type="text"
             className="lfp-search-input"
-            placeholder="Search albums or artists..."
+            placeholder="Search in Your Library"
             value={searchQuery}
             onChange={(e: any) => setSearchQuery(e.target.value)}
           />
-          <select
-            className="lfp-select"
-            value={sortBy}
-            onChange={(e: any) => handleSortChange(e.target.value as LibrarySortOption)}
-            aria-label="Sort albums"
+        </div>
+
+        <div className="lfp-sort-menu-wrap" ref={sortMenuRef}>
+          <button
+            type="button"
+            className="lfp-sort-trigger"
+            aria-expanded={sortMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setSortMenuOpen((open) => !open)}
           >
-            <option value="recent">Recently Added</option>
-            <option value="title">Title (A–Z)</option>
-            <option value="artist">Artist (A–Z)</option>
-            <option value="year">Release Year</option>
-          </select>
+            <span>{currentSortLabel}</span>
+            <SortListIcon />
+          </button>
+
+          {sortMenuOpen && (
+            <div className="lfp-sort-popover" role="menu">
+              <div className="lfp-sort-popover-heading">Sort by</div>
+              {SORT_OPTIONS.map((opt) => {
+                const isActive = opt.value === sortBy;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isActive}
+                    className={`lfp-sort-option ${isActive ? "active" : ""}`}
+                    onClick={() => handleSortChange(opt.value)}
+                  >
+                    <span>{opt.label}</span>
+                    {isActive && <CheckIcon />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
       {loading ? (
         <div className="lfp-empty-state">
-          <h3>Loading your albums...</h3>
+          <h3>Loading your library...</h3>
         </div>
-      ) : visibleAlbums.length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <div className="lfp-empty-state">
-          <h3>No albums match your filter</h3>
-          <p>
-            Right-click any playlist in Spotify and choose{" "}
-            <strong>Mark as album</strong>, or click{" "}
-            <strong>+ Mark Playlist as Album</strong> above.
-          </p>
+          <h3>No matches found</h3>
+          <p>Try a different search term.</p>
         </div>
       ) : (
         <div className="lfp-album-grid">
-          {visibleAlbums.map((album) => (
-            <div
-              key={album.uri}
-              className="lfp-album-card"
-              onClick={() => handleOpenAlbum(album)}
-            >
-              <div className="lfp-cover-wrap">
-                {album.imageUrl ? (
-                  <img
-                    className="lfp-cover-img"
-                    src={album.imageUrl}
-                    alt={album.name}
-                    loading="lazy"
-                  />
-                ) : (
-                  <div className="lfp-cover-placeholder">
-                    <MusicNoteIcon />
-                  </div>
-                )}
+          {visibleItems.map((item) => {
+            const isArtist = item.kind === "artist";
+            const canDirectPlay =
+              item.kind === "album" ||
+              item.kind === "playlist" ||
+              item.kind === "artist" ||
+              item.kind === "show";
 
-                <button
-                  className="lfp-card-play-btn"
-                  title={`Play ${album.name}`}
-                  onClick={(e: any) => {
-                    e.stopPropagation();
-                    playContext(album.uri);
-                  }}
+            return (
+              <div
+                key={item.uri}
+                className="lfp-album-card"
+                onClick={() => handleOpenItem(item)}
+              >
+                <div
+                  className={`lfp-cover-wrap ${isArtist ? "lfp-cover-wrap--artist" : ""}`}
                 >
-                  <PlayIcon size={20} />
-                </button>
-              </div>
+                  {item.imageUrl ? (
+                    <img
+                      className="lfp-cover-img"
+                      src={item.imageUrl}
+                      alt={item.name}
+                      loading="lazy"
+                    />
+                  ) : (
+                    renderCoverPlaceholder(item)
+                  )}
 
-              <div className="lfp-card-title-row">
-                <span className="lfp-card-title" title={album.name}>
-                  {album.name}
-                </span>
-              </div>
+                  {canDirectPlay && (
+                    <button
+                      className="lfp-card-play-btn"
+                      title={`Play ${item.name}`}
+                      onClick={(e: any) => {
+                        e.stopPropagation();
+                        playContext(item.uri);
+                      }}
+                    >
+                      <PlayIcon size={20} />
+                    </button>
+                  )}
+                </div>
 
-              <div className="lfp-card-subtitle">
-                <ExactArtistLinks
-                  artists={[{ name: album.artistName, uri: album.artistUri ?? null }]}
-                  enableLocalLinks={state.settings.enableLocalLinks}
-                />
-                {album.releaseYear ? ` • ${album.releaseYear}` : ""}
+                <div className="lfp-card-title-row">
+                  <span className="lfp-card-title" title={item.name}>
+                    {item.name}
+                  </span>
+                </div>
+
+                <div className="lfp-card-subtitle">
+                  {item.pinned && <PinIcon />}
+                  {renderCardSubtitle(item)}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
-
-      {showAddModal && (
-        <AddCustomAlbumModal
-          playlists={playlists}
-          onClose={() => setShowAddModal(false)}
-        />
-      )}
-
-      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
     </div>
   );
 }
