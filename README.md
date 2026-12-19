@@ -55,7 +55,7 @@ Local songs automatically link to their real Spotify artist (and album) whenever
 - Right-click any song on **Local Files** → **Create album** to group every track sharing that album tag — or multi-select specific songs and click **Create album from selected**.
 
 <p align="center">
-  <img src="docs/screenshots/edit-details-crop.png" alt="Edit Details Modal with Artist and Release Year" width="520" />
+  <img src="docs/screenshots/edit-details-modal.png" alt="Edit Details Modal with Artist, Release Type, and Year" width="520" />
 </p>
 
 ---
