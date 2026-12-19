@@ -167,14 +167,16 @@ const EXT_CSS = `
   text-overflow: ellipsis !important;
 }
 
-.lfp-ext-link {
-  position: relative;
-  z-index: 2;
+.lfp-ext-link,
+[data-lfp-uri] {
+  position: relative !important;
+  z-index: 10 !important;
   cursor: pointer !important;
   pointer-events: auto !important;
 }
 
-.lfp-ext-link:hover {
+.lfp-ext-link:hover,
+[data-lfp-uri]:hover {
   color: var(--spice-text, #ffffff) !important;
   text-decoration: underline !important;
 }
@@ -1050,8 +1052,91 @@ function registerContextMenus(): void {
  * 1. Exact-match links annotated with `data-lfp-uri`
  * 2. Spotify's native Settings -> Storage -> "Clear cache" button (consolidates link cache clearing)
  */
+function findLfpLinkAtEvent(event: MouseEvent): HTMLElement | null {
+  const target = event.target as HTMLElement | null;
+  const direct = target?.closest?.("[data-lfp-uri]") as HTMLElement | null;
+  if (direct) return direct;
+
+  if (typeof document.elementsFromPoint !== "function") return null;
+  if (event.clientX === 0 && event.clientY === 0) return null;
+
+  const stack = document.elementsFromPoint(event.clientX, event.clientY);
+  let blockingLayer: HTMLElement | null = null;
+  for (const el of stack) {
+    if (!(el instanceof HTMLElement)) continue;
+    const match = el.closest("[data-lfp-uri]") as HTMLElement | null;
+    if (match) {
+      if (blockingLayer && !blockingLayer.contains(match)) return null;
+      return match;
+    }
+    if (el.tagName === "A" || el.tagName === "BUTTON") return null;
+    if (!blockingLayer) {
+      const layer = el.closest<HTMLElement>(
+        '[role="dialog"], [aria-modal="true"], [role="menu"], #context-menu'
+      );
+      if (layer) blockingLayer = layer;
+    }
+  }
+  return null;
+}
+
 function setupDelegatedLinkClicks(): void {
-  document.addEventListener(
+  let pendingPress: { uri: string; x: number; y: number; time: number } | null = null;
+
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.button !== 0) return;
+      const linkEl = findLfpLinkAtEvent(event);
+      if (!linkEl) {
+        pendingPress = null;
+        return;
+      }
+      const uri = linkEl.getAttribute("data-lfp-uri");
+      if (!uri) return;
+      pendingPress = { uri, x: event.clientX, y: event.clientY, time: Date.now() };
+      // Prevent Queue drag-and-drop / pointer-capture sensors from hijacking artist clicks
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    },
+    true
+  );
+
+  window.addEventListener(
+    "mousedown",
+    (event) => {
+      if (event.button !== 0) return;
+      const linkEl = findLfpLinkAtEvent(event);
+      if (!linkEl) return;
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    },
+    true
+  );
+
+  window.addEventListener(
+    "pointerup",
+    (event) => {
+      if (event.button !== 0 || !pendingPress) return;
+      const press = pendingPress;
+      const moved = Math.hypot(event.clientX - press.x, event.clientY - press.y);
+      const elapsed = Date.now() - press.time;
+      if (moved > 8 || elapsed > 600) {
+        pendingPress = null;
+        return;
+      }
+      // Fallback if Spotify's Queue row suppresses or retargets the synthesized click event
+      window.setTimeout(() => {
+        if (pendingPress === press) {
+          pendingPress = null;
+          navigateToUri(press.uri);
+        }
+      }, 0);
+    },
+    true
+  );
+
+  window.addEventListener(
     "click",
     (event) => {
       const target = event.target as HTMLElement | null;
@@ -1069,14 +1154,17 @@ function setupDelegatedLinkClicks(): void {
         artistNpvProfileCache.clear();
       }
 
-      const linkEl = target?.closest?.("[data-lfp-uri]") as HTMLElement | null;
+      if (event.button !== 0) return;
+      const linkEl = findLfpLinkAtEvent(event);
       if (!linkEl) return;
 
       const uri = linkEl.getAttribute("data-lfp-uri");
       if (!uri) return;
 
+      pendingPress = null;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation();
       navigateToUri(uri);
     },
     true
@@ -2425,6 +2513,7 @@ async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
   if (segments.length === 1 && segments[0].uri) {
     el.setAttribute("data-lfp-uri", segments[0].uri);
     el.setAttribute("title", `Go to artist: ${segments[0].text}`);
+    el.setAttribute("draggable", "false");
     el.classList.add("lfp-ext-link");
     return;
   }
@@ -2445,6 +2534,7 @@ async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
       a.className = "lfp-ext-link";
       a.setAttribute("data-lfp-uri", seg.uri);
       a.setAttribute("title", `Go to artist: ${seg.text}`);
+      a.setAttribute("draggable", "false");
       a.textContent = seg.text;
       container.appendChild(a);
     } else {
@@ -2859,6 +2949,7 @@ function findRowArtistElement(row: HTMLElement): HTMLElement | null {
 
     const parent = textNode.parentElement;
     if (!parent) continue;
+    if (parent.closest("button")) continue;
     if (parent.closest('[data-lfp-explicit-badge="true"], [aria-label="Explicit"]')) continue;
     if (parent.closest('[data-lfp-multi-for="true"]')) continue;
 
@@ -3428,6 +3519,7 @@ function findQueueRowArtistElement(row: HTMLElement): HTMLElement | null {
 
     const parent = textNode.parentElement;
     if (!parent) continue;
+    if (parent.closest("button")) continue;
     if (parent.closest('[data-lfp-explicit-badge="true"], [aria-label="Explicit"]')) continue;
     if (parent.closest('[data-lfp-multi-for="true"]')) continue;
 
@@ -3554,13 +3646,29 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
 
   ensureRightSidebarCoverObserver(rightSidebar);
 
-  // If the user is on the "Recently played" tab in the right sidebar, restore all overrides cleanly
+  // If the user is on the "Recently played" tab in the right sidebar, restore cover/explicit overrides
+  // while still keeping exact-match local file artist links clickable
   const activeTab = rightSidebar.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
   if (activeTab && /^recently played$/i.test((activeTab.textContent ?? "").trim())) {
     rightSidebar
       .querySelectorAll<HTMLImageElement>("img[data-lfp-applied-cover]")
       .forEach((img) => applyCoverToImageElement(img, null));
     clearRowExplicitBadges(rightSidebar);
+    const seenRecentRows = new Set<HTMLElement>();
+    const recentImgs = Array.from(
+      rightSidebar.querySelectorAll<HTMLImageElement>("img:not(.lfp-ext-cover-overlay)")
+    );
+    for (const img of recentImgs) {
+      const rect = img.getBoundingClientRect();
+      if (rect.width < 28 || rect.width > 80 || rect.height < 28 || rect.height > 80) continue;
+      const row = findRowForQueueImage(img, rightSidebar, []);
+      if (seenRecentRows.has(row)) continue;
+      seenRecentRows.add(row);
+      const artistEl = findQueueRowArtistElement(row);
+      if (artistEl && !artistEl.querySelector("a") && !artistEl.closest("a")) {
+        void enhanceLocalArtistElement(artistEl);
+      }
+    }
     return;
   }
 
@@ -3634,10 +3742,13 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
     }
   };
 
-  // --- Mode A: Queue panel ("Now playing" + "Next from: <Album>") ---
-  const hasQueuePanel = queueMarkers.some(
-    (m) => m.kind === "now-playing" || m.kind === "next-from"
+  // --- Mode A: Queue panel ("Now playing", "Next in queue", "Next from: <Album>", etc.) ---
+  const isQueueTabActive = Boolean(
+    activeTab && /^queue$/i.test((activeTab.textContent ?? "").trim())
   );
+  const hasQueuePanel =
+    queueMarkers.some((m) => m.kind === "now-playing" || m.kind === "next-from") ||
+    (isQueueTabActive && queueMarkers.length > 0);
 
   if (hasQueuePanel) {
     rightSidebar
@@ -3668,27 +3779,13 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
     );
     const seenRows = new Set<HTMLElement>();
 
-    for (const img of imgs) {
-      const rect = img.getBoundingClientRect();
-      if (rect.width < 28 || rect.width > 80 || rect.height < 28 || rect.height > 80) continue;
-
-      // Determine which section heading immediately precedes this queue track in DOM order
-      let currentMarker: QueueSectionMarker | null = null;
-      for (const marker of queueMarkers) {
-        if (isBeforeInDom(marker.el, img)) {
-          currentMarker = marker;
-        } else {
-          break;
-        }
-      }
-      if (!currentMarker || currentMarker.kind === "other") continue;
-
-      const row = findRowForQueueImage(img, rightSidebar, markerEls);
-      if (seenRows.has(row)) continue;
-      seenRows.add(row);
-
-      if (currentMarker.kind === "now-playing") {
-        if (activeCoverUrl) {
+    const enhanceQueueRow = (
+      row: HTMLElement,
+      img: HTMLImageElement | null,
+      currentMarker: QueueSectionMarker | null
+    ): void => {
+      if (currentMarker?.kind === "now-playing") {
+        if (img && activeCoverUrl) {
           applyCoverToImageElement(img, activeCoverUrl);
           overriddenImgs.add(img);
         }
@@ -3701,11 +3798,7 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
             )
           : activeTrackExplicit;
         syncQueueRowExplicit(row, shouldExplicit);
-        const npArtistEl = findQueueRowArtistElement(row);
-        if (npArtistEl && !npArtistEl.querySelector("a") && !npArtistEl.closest("a")) {
-          void enhanceLocalArtistElement(npArtistEl);
-        }
-      } else if (currentMarker.kind === "next-from") {
+      } else if (currentMarker?.kind === "next-from") {
         const nextFromUri =
           currentMarker.nextFromUri ??
           resolvePlaylistUriByName(currentMarker.nextFromName ?? "", contextPlaylistUri);
@@ -3716,7 +3809,7 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
         const rowUri = getRowItemUri(row);
         const isOutsideAlbum = Boolean(knownTracks && rowUri && !knownTracks.has(rowUri));
 
-        if (nextFromCoverUrl && !isOutsideAlbum) {
+        if (img && nextFromCoverUrl && !isOutsideAlbum) {
           applyCoverToImageElement(img, nextFromCoverUrl);
           overriddenImgs.add(img);
         }
@@ -3727,11 +3820,54 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
             ? store.isTrackExplicit(rowUri, nextFromUri, false)
             : nextFromExplicit);
         syncQueueRowExplicit(row, shouldExplicit);
-        const nfArtistEl = findQueueRowArtistElement(row);
-        if (nfArtistEl && !nfArtistEl.querySelector("a") && !nfArtistEl.closest("a")) {
-          void enhanceLocalArtistElement(nfArtistEl);
+      }
+
+      // Link exact-match local file artists across ALL Queue sections (including "Next in queue")
+      const artistEl = findQueueRowArtistElement(row);
+      if (artistEl && !artistEl.querySelector("a") && !artistEl.closest("a")) {
+        void enhanceLocalArtistElement(artistEl);
+      }
+    };
+
+    const markerForNode = (node: Node): QueueSectionMarker | null => {
+      let currentMarker: QueueSectionMarker | null = null;
+      for (const marker of queueMarkers) {
+        if (isBeforeInDom(marker.el, node)) {
+          currentMarker = marker;
+        } else {
+          break;
         }
       }
+      return currentMarker;
+    };
+
+    for (const img of imgs) {
+      const rect = img.getBoundingClientRect();
+      if (rect.width < 28 || rect.width > 80 || rect.height < 28 || rect.height > 80) continue;
+
+      const currentMarker = markerForNode(img);
+      if (!currentMarker) continue;
+
+      const row = findRowForQueueImage(img, rightSidebar, markerEls);
+      if (seenRows.has(row)) continue;
+      seenRows.add(row);
+
+      enhanceQueueRow(row, img, currentMarker);
+    }
+
+    // Also pick up coverless local file rows (placeholder SVG instead of <img>) in the Queue
+    const semanticQueueRows = Array.from(
+      rightSidebar.querySelectorAll<HTMLElement>(
+        '[data-testid="tracklist-row"], [role="listitem"], [role="row"]'
+      )
+    );
+    for (const row of semanticQueueRows) {
+      if (seenRows.has(row)) continue;
+      if (markerEls.some((m) => row.contains(m))) continue;
+      const currentMarker = markerForNode(row);
+      if (!currentMarker) continue;
+      seenRows.add(row);
+      enhanceQueueRow(row, null, currentMarker);
     }
 
     // Restore any other images in the Queue panel (e.g. manually queued or autoplay songs)
