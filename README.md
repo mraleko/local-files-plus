@@ -52,57 +52,36 @@ Local songs automatically connect to their real Spotify artist (and album) whene
 
 ## Install
 
-> **Note:** You do **not** need to download any `.zip` files from GitHub — just paste the two commands below and everything installs automatically.
-
-Make sure you have the regular **[Spotify Desktop app](https://www.spotify.com/download/)** installed *(on Windows, use the download from spotify.com — not the Microsoft Store version)* and have logged into Spotify at least once.
-
----
+Requires the desktop [Spotify](https://www.spotify.com/download/) app *(not Microsoft Store)* and [Spicetify](https://spicetify.app). No manual downloads needed.
 
 ### macOS & Linux
 
-Open the **Terminal** app *(on Mac: press `⌘ Space`, type `Terminal`, press Enter)*:
+1. Install Spicetify *(skip if already installed)*:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/spicetify/cli/main/install.sh | sh
+   ```
+2. Install Local Files +:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/mraleko/local-files-plus/main/install.sh | sh
+   ```
 
-**Step 1 — Install Spicetify** *(skip if you already have Spicetify)*
-```bash
-curl -fsSL https://raw.githubusercontent.com/spicetify/cli/main/install.sh | sh
-```
-*(If it asks about Spicetify Marketplace, press Enter or `y`/`n` — either works.)*
+### Windows (PowerShell)
 
-**Step 2 — Install Local Files +** *(paste into the same window)*
-```bash
-curl -fsSL https://raw.githubusercontent.com/mraleko/local-files-plus/main/install.sh | sh
-```
-
----
-
-### Windows
-
-Open **PowerShell** *(open the Start Menu, type `PowerShell`, click Windows PowerShell)*:
-
-**Step 1 — Install Spicetify** *(skip if you already have Spicetify)*
-```powershell
-iwr -useb https://raw.githubusercontent.com/spicetify/cli/main/install.ps1 | iex
-```
-*(If it asks about Spicetify Marketplace, press Enter or `y`/`n` — either works.)*
-
-**Step 2 — Install Local Files +** *(paste into the same window)*
-```powershell
-iwr -useb https://raw.githubusercontent.com/mraleko/local-files-plus/main/install.ps1 | iex
-```
-
----
-
-Spotify will close and reopen automatically with the new **Library** grid button in the top bar.
+1. Install Spicetify *(skip if already installed)*:
+   ```powershell
+   iwr -useb https://raw.githubusercontent.com/spicetify/cli/main/install.ps1 | iex
+   ```
+2. Install Local Files +:
+   ```powershell
+   iwr -useb https://raw.githubusercontent.com/mraleko/local-files-plus/main/install.ps1 | iex
+   ```
 
 <details>
-<summary><strong>Updating, Spotify Updates, or Uninstalling</strong></summary>
+<summary><strong>Updating & Uninstalling</strong></summary>
 
-- **To update Local Files +:** Run **Step 2** again — it grabs the latest version and restarts Spotify.
-- **If Spotify updates and resets your add-ons:** Open Terminal / PowerShell and run:
-  ```bash
-  spicetify backup apply
-  ```
-- **To uninstall:** Run this in Terminal or PowerShell:
+- **Update:** Re-run step 2.
+- **After a Spotify update:** Run `spicetify backup apply`.
+- **Uninstall:**
   ```bash
   spicetify config custom_apps local-files-plus-
   spicetify apply
