@@ -130,7 +130,7 @@ Two common causes:
 Open Spotify **Settings → Your Library** and turn on **Show Local Files**, then add the folder containing your audio files.
 
 **Is this on Spicetify Marketplace? Does it work with themes?**  
-Local Files + bundles both a Custom App (the Library view) and an extension, so it installs with the one-line command above instead of Marketplace. It works alongside Marketplace extensions and most Spicetify themes.
+Local Files + is listed under the **Apps** tab in Spicetify Marketplace and installs via the one-line command above (since Spicetify Custom Apps are installed through the CLI). It works alongside Marketplace extensions and most Spicetify themes.
 
 **Does this modify or edit my audio files on disk?**  
 No. It never touches, moves, or edits any files on your computer.
