@@ -1,7 +1,7 @@
 {
   "name": "Local Files +",
   "description": "Turn Spotify local files into native albums with Explicit badges, clickable artist links, custom covers everywhere, and a full-page Library grid.",
-  "preview": "docs/social-preview.png",
+  "preview": "docs/screenshots/library-view.webp",
   "readme": "README.md",
   "branch": "main",
   "authors": [
