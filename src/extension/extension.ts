@@ -181,6 +181,12 @@ const EXT_CSS = `
   text-decoration: underline !important;
 }
 
+[data-lfp-dead-link="true"] {
+  pointer-events: none !important;
+  cursor: default !important;
+  text-decoration: none !important;
+}
+
 .lfp-ext-multi-artist {
   display: inline;
 }
@@ -2464,10 +2470,44 @@ function enhanceLibrarySidebar(): void {
   }
 }
 
+const VALID_SPOTIFY_ARTIST_HREF_RE =
+  /^(?:https?:\/\/open\.spotify\.com)?(?:\/artist\/|spotify:artist:)([A-Za-z0-9]{22})(?:[/?#]|$)/;
+
+function collectArtistAnchors(el: HTMLElement): HTMLAnchorElement[] {
+  const anchors: HTMLAnchorElement[] = [];
+  const closestA = el.closest("a");
+  if (closestA) anchors.push(closestA);
+  el.querySelectorAll("a").forEach((a) => {
+    if (!anchors.includes(a)) anchors.push(a);
+  });
+  return anchors;
+}
+
+/**
+ * Returns true only when `el` is (or contains) valid native Spotify streaming artist
+ * anchor(s) pointing to real 22-character Spotify artist IDs. Spotify's Queue panel
+ * renders local-file artists inside broken `<a>` tags (e.g. local/empty hrefs) that
+ * navigate to a blank page — those return false so we replace them with exact matches.
+ */
+function hasValidStreamingArtistLink(el: HTMLElement): boolean {
+  const anchors = collectArtistAnchors(el);
+  if (anchors.length === 0) return false;
+  return anchors.every((a) => {
+    const href = (a.getAttribute("href") ?? "").trim();
+    const match = href.match(VALID_SPOTIFY_ARTIST_HREF_RE);
+    return Boolean(match && !/^0+$/.test(match[1]));
+  });
+}
+
 function clearElementLinkAnnotation(el: HTMLElement): void {
   el.classList.remove("lfp-ext-link");
   el.removeAttribute("data-lfp-uri");
   el.removeAttribute("title");
+  for (const a of collectArtistAnchors(el)) {
+    a.classList.remove("lfp-ext-link");
+    a.removeAttribute("data-lfp-uri");
+    a.removeAttribute("data-lfp-dead-link");
+  }
   const next = el.nextElementSibling as HTMLElement | null;
   if (next?.dataset.lfpMultiFor === "true") {
     next.remove();
@@ -2476,10 +2516,14 @@ function clearElementLinkAnnotation(el: HTMLElement): void {
 }
 
 /**
- * Annotates a plain-text local artist element with exact-match streaming link(s).
+ * Annotates a local artist element (plain text or Spotify's broken Queue `<a>`) with
+ * exact-match streaming link(s).
  */
-async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
-  if (el.querySelector("a") || el.closest("a")) {
+async function enhanceLocalArtistElement(
+  el: HTMLElement,
+  forceLocal = false
+): Promise<void> {
+  if (!forceLocal && hasValidStreamingArtistLink(el)) {
     clearElementLinkAnnotation(el);
     return;
   }
@@ -2487,7 +2531,8 @@ async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
   const rawText = getCleanText(el);
   if (!rawText) return;
 
-  if (el.dataset.lfpArtistChecked === rawText || inFlightArtistEls.has(el)) return;
+  const checkKey = forceLocal ? `local:${rawText}` : rawText;
+  if (el.dataset.lfpArtistChecked === checkKey || inFlightArtistEls.has(el)) return;
   clearElementLinkAnnotation(el);
   inFlightArtistEls.add(el);
 
@@ -2503,18 +2548,36 @@ async function enhanceLocalArtistElement(el: HTMLElement): Promise<void> {
 
   // Only remember the check result if a Spotify search backend actually answered cleanly
   if (result.ok) {
-    el.dataset.lfpArtistChecked = rawText;
+    el.dataset.lfpArtistChecked = checkKey;
   }
 
+  const existingAnchors = collectArtistAnchors(el);
   const { segments } = result;
   const hasAnyMatch = segments.some((s) => Boolean(s.uri));
-  if (!hasAnyMatch) return;
+  if (!hasAnyMatch) {
+    // Prevent broken native local-file <a> tags in Queue from opening a blank black page
+    for (const a of existingAnchors) {
+      a.removeAttribute("href");
+      a.setAttribute("data-lfp-dead-link", "true");
+    }
+    return;
+  }
 
   if (segments.length === 1 && segments[0].uri) {
-    el.setAttribute("data-lfp-uri", segments[0].uri);
+    const uri = segments[0].uri;
+    const artistId = uri.split(":").pop() ?? "";
+    el.setAttribute("data-lfp-uri", uri);
     el.setAttribute("title", `Go to artist: ${segments[0].text}`);
     el.setAttribute("draggable", "false");
     el.classList.add("lfp-ext-link");
+    for (const a of existingAnchors) {
+      if (artistId) a.setAttribute("href", `/artist/${artistId}`);
+      a.setAttribute("data-lfp-uri", uri);
+      a.setAttribute("title", `Go to artist: ${segments[0].text}`);
+      a.setAttribute("draggable", "false");
+      a.removeAttribute("data-lfp-dead-link");
+      a.classList.add("lfp-ext-link");
+    }
     return;
   }
 
@@ -3281,8 +3344,9 @@ function enhanceVisibleTrackRows(): void {
 
     // --- 3. Exact-match local file artist & album links ---
     const rowArtistText = getCleanText(artistEl);
-    if (!artistEl.querySelector("a") && !artistEl.closest("a")) {
-      void enhanceLocalArtistElement(artistEl);
+    const isRowLocal = Boolean(rowTrackUri && isLocalTrackUri(rowTrackUri));
+    if (isRowLocal || !hasValidStreamingArtistLink(artistEl)) {
+      void enhanceLocalArtistElement(artistEl, isRowLocal);
     }
 
     // Album column is aria-colindex="3" (skip lookups when hidden on Custom Albums)
@@ -3505,6 +3569,22 @@ function ensureRightSidebarCoverObserver(sidebar: HTMLElement): void {
   });
 }
 
+function findQueueRowTitleText(row: HTMLElement): string {
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  let textNode: Text | null;
+  while ((textNode = walker.nextNode() as Text | null)) {
+    const val = (textNode.nodeValue ?? "").trim();
+    if (!val || val === "E" || val === "Explicit" || val === ",") continue;
+    const parent = textNode.parentElement;
+    if (!parent) continue;
+    if (parent.closest("button")) continue;
+    if (parent.closest('[data-lfp-explicit-badge="true"], [aria-label="Explicit"]')) continue;
+    if (parent.closest('[data-lfp-multi-for="true"]')) continue;
+    return val;
+  }
+  return "";
+}
+
 function findQueueRowArtistElement(row: HTMLElement): HTMLElement | null {
   const fromGrid = findRowArtistElement(row);
   if (fromGrid) return fromGrid;
@@ -3665,7 +3745,7 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
       if (seenRecentRows.has(row)) continue;
       seenRecentRows.add(row);
       const artistEl = findQueueRowArtistElement(row);
-      if (artistEl && !artistEl.querySelector("a") && !artistEl.closest("a")) {
+      if (artistEl && !hasValidStreamingArtistLink(artistEl)) {
         void enhanceLocalArtistElement(artistEl);
       }
     }
@@ -3769,9 +3849,43 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
         store.isTrackExplicit(
           activeItem.uri,
           activeFromContext ? contextPlaylistUri : null,
-          false
+          explicitPlaylistTrackUris.has(activeItem.uri)
         )
     );
+
+    // Index upcoming queue entries by normalized title+artist so Queue rows without DOM
+    // data-uri attributes (e.g. manually queued local files under "Next in queue") still
+    // resolve their exact URI for explicit badges and local-file link replacement.
+    const queueUriByTitleArtist = new Map<string, string>();
+    const queueUriByTitle = new Map<string, string>();
+    for (const entry of Spicetify.Queue?.nextTracks ?? []) {
+      const uri = entry?.contextTrack?.uri ?? "";
+      if (!uri) continue;
+      const meta = entry?.contextTrack?.metadata ?? {};
+      const parsed = isLocalTrackUri(uri) ? parseLocalUri(uri) : null;
+      const titleNorm = normalizeExact(meta.title || parsed?.track || "");
+      const artistNorm = normalizeExact(meta.artist_name || parsed?.artist || "");
+      if (titleNorm && artistNorm) {
+        const key = `${titleNorm}::${artistNorm}`;
+        if (!queueUriByTitleArtist.has(key)) queueUriByTitleArtist.set(key, uri);
+      }
+      if (titleNorm && !queueUriByTitle.has(titleNorm)) {
+        queueUriByTitle.set(titleNorm, uri);
+      }
+    }
+
+    const resolveQueueRowUri = (row: HTMLElement, artistText: string): string | null => {
+      const fromDom = getRowItemUri(row);
+      if (fromDom) return fromDom;
+      const titleNorm = normalizeExact(findQueueRowTitleText(row));
+      if (!titleNorm) return null;
+      const artistNorm = normalizeExact(artistText);
+      if (artistNorm) {
+        const exact = queueUriByTitleArtist.get(`${titleNorm}::${artistNorm}`);
+        if (exact) return exact;
+      }
+      return queueUriByTitle.get(titleNorm) ?? null;
+    };
 
     const markerEls = queueMarkers.map((m) => m.el);
     const imgs = Array.from(
@@ -3784,17 +3898,21 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
       img: HTMLImageElement | null,
       currentMarker: QueueSectionMarker | null
     ): void => {
+      const initialArtistEl = findQueueRowArtistElement(row);
+      const artistText = initialArtistEl ? getCleanText(initialArtistEl) : "";
+      let rowUri: string | null = null;
+
       if (currentMarker?.kind === "now-playing") {
         if (img && activeCoverUrl) {
           applyCoverToImageElement(img, activeCoverUrl);
           overriddenImgs.add(img);
         }
-        const rowUri = getRowItemUri(row) ?? activeItem?.uri ?? null;
+        rowUri = getRowItemUri(row) ?? activeItem?.uri ?? null;
         const shouldExplicit = rowUri
           ? store.isTrackExplicit(
               rowUri,
               activeFromContext ? contextPlaylistUri : null,
-              false
+              explicitPlaylistTrackUris.has(rowUri)
             )
           : activeTrackExplicit;
         syncQueueRowExplicit(row, shouldExplicit);
@@ -3806,7 +3924,7 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
         const nextFromExplicit = Boolean(nextFromUri && store.isPlaylistExplicit(nextFromUri));
         const knownTracks = nextFromUri ? customAlbumTrackUris.get(nextFromUri) : undefined;
 
-        const rowUri = getRowItemUri(row);
+        rowUri = resolveQueueRowUri(row, artistText);
         const isOutsideAlbum = Boolean(knownTracks && rowUri && !knownTracks.has(rowUri));
 
         if (img && nextFromCoverUrl && !isOutsideAlbum) {
@@ -3814,18 +3932,30 @@ function enhanceRightSidebar(activeCoverUrl: string | null): void {
           overriddenImgs.add(img);
         }
 
-        const shouldExplicit =
-          !isOutsideAlbum &&
-          (rowUri
-            ? store.isTrackExplicit(rowUri, nextFromUri, false)
-            : nextFromExplicit);
+        const shouldExplicit = rowUri
+          ? store.isTrackExplicit(
+              rowUri,
+              isOutsideAlbum ? null : nextFromUri,
+              explicitPlaylistTrackUris.has(rowUri)
+            )
+          : !isOutsideAlbum && nextFromExplicit;
+        syncQueueRowExplicit(row, shouldExplicit);
+      } else {
+        // "Next in queue" (manually queued songs), "Next up", "Autoplay", etc.
+        rowUri = resolveQueueRowUri(row, artistText);
+        const shouldExplicit = Boolean(
+          rowUri &&
+            store.isTrackExplicit(rowUri, null, explicitPlaylistTrackUris.has(rowUri))
+        );
         syncQueueRowExplicit(row, shouldExplicit);
       }
 
-      // Link exact-match local file artists across ALL Queue sections (including "Next in queue")
+      // Link exact-match local file artists across ALL Queue sections (replacing Spotify's
+      // broken native local-file <a> tags in Queue so they don't open a blank page)
+      const isLocalRow = Boolean(rowUri && isLocalTrackUri(rowUri));
       const artistEl = findQueueRowArtistElement(row);
-      if (artistEl && !artistEl.querySelector("a") && !artistEl.closest("a")) {
-        void enhanceLocalArtistElement(artistEl);
+      if (artistEl && (isLocalRow || !hasValidStreamingArtistLink(artistEl))) {
+        void enhanceLocalArtistElement(artistEl, isLocalRow);
       }
     };
 
@@ -4384,13 +4514,18 @@ function enhanceNpvNextInQueueCard(
     const rowUri = getRowItemUri(row) ?? (nextUri || null);
     const shouldExplicit = Boolean(
       rowUri
-        ? store.isTrackExplicit(rowUri, isNextInAlbum ? contextPlaylistUri : null, false)
+        ? store.isTrackExplicit(
+            rowUri,
+            isNextInAlbum ? contextPlaylistUri : null,
+            explicitPlaylistTrackUris.has(rowUri)
+          )
         : isNextInAlbum && contextPlaylistUri && store.isPlaylistExplicit(contextPlaylistUri)
     );
     syncQueueRowExplicit(row, shouldExplicit);
+    const isNextLocal = Boolean(rowUri && isLocalTrackUri(rowUri));
     const nextArtistEl = findQueueRowArtistElement(row);
-    if (nextArtistEl && !nextArtistEl.querySelector("a") && !nextArtistEl.closest("a")) {
-      void enhanceLocalArtistElement(nextArtistEl);
+    if (nextArtistEl && (isNextLocal || !hasValidStreamingArtistLink(nextArtistEl))) {
+      void enhanceLocalArtistElement(nextArtistEl, isNextLocal);
     }
   }
 }
@@ -4426,11 +4561,11 @@ function enhanceNpvLocalArtistSubtitle(
     if (primaryNpvImg && !isBeforeInDom(primaryNpvImg, parent)) continue;
     if (injectedCards && !isBeforeInDom(parent, injectedCards)) continue;
     if (npvStopHeading && !isBeforeInDom(parent, npvStopHeading)) continue;
-    if (parent.querySelector("a") || parent.closest("a")) continue;
+    if (hasValidStreamingArtistLink(parent)) continue;
 
     const val = normalizeExact(node.nodeValue ?? "");
     if (val && val === expectedArtist) {
-      void enhanceLocalArtistElement(parent);
+      void enhanceLocalArtistElement(parent, true);
       return;
     }
   }
