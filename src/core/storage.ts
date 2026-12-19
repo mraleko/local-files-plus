@@ -1,10 +1,30 @@
 import { normalizePlaylistUri } from "./matching";
 import type {
   CustomAlbumConfig,
+  CustomReleaseType,
   LinkCacheEntry,
   LocalFilesPlusSettings,
   LocalFilesPlusState,
 } from "./types";
+
+export const CUSTOM_RELEASE_TYPES: readonly CustomReleaseType[] = [
+  "Album",
+  "EP",
+  "Single",
+  "Mixtape",
+];
+
+export function normalizeReleaseType(value: unknown): CustomReleaseType | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return CUSTOM_RELEASE_TYPES.find((t) => t.toLowerCase() === trimmed.toLowerCase());
+}
+
+export function getReleaseTypeLabel(
+  cfg?: Pick<CustomAlbumConfig, "releaseType"> | null
+): CustomReleaseType {
+  return normalizeReleaseType(cfg?.releaseType) ?? "Album";
+}
 
 export const STATE_STORAGE_KEY = "local-files-plus:v1:state";
 export const LINK_CACHE_STORAGE_KEY = "local-files-plus:v3:link-cache";
@@ -164,7 +184,12 @@ export class LocalFilesPlusStore {
     defaults?: Partial<
       Pick<
         CustomAlbumConfig,
-        "cachedName" | "cachedImageUrl" | "derivedArtist" | "customArtist" | "releaseYear"
+        | "cachedName"
+        | "cachedImageUrl"
+        | "derivedArtist"
+        | "customArtist"
+        | "releaseYear"
+        | "releaseType"
       >
     >
   ): boolean {
@@ -187,6 +212,7 @@ export class LocalFilesPlusStore {
         derivedArtist: existing?.derivedArtist ?? defaults?.derivedArtist,
         customArtist: existing?.customArtist ?? defaults?.customArtist,
         releaseYear: existing?.releaseYear ?? defaults?.releaseYear,
+        releaseType: existing?.releaseType ?? defaults?.releaseType,
         createdAt: existing?.createdAt ?? Date.now(),
       };
     }
@@ -215,6 +241,7 @@ export class LocalFilesPlusStore {
         derivedArtist: existing?.derivedArtist,
         customArtist: existing?.customArtist,
         releaseYear: existing?.releaseYear,
+        releaseType: existing?.releaseType,
         createdAt: existing?.createdAt ?? Date.now(),
       };
     }
@@ -337,6 +364,7 @@ export class LocalFilesPlusStore {
           derivedArtist: typeof cfg.derivedArtist === "string" ? cfg.derivedArtist : undefined,
           customArtist: typeof cfg.customArtist === "string" ? cfg.customArtist : undefined,
           releaseYear: typeof cfg.releaseYear === "string" ? cfg.releaseYear : undefined,
+          releaseType: normalizeReleaseType(cfg.releaseType),
           createdAt: typeof cfg.createdAt === "number" ? cfg.createdAt : Date.now(),
         };
       }

@@ -1,5 +1,7 @@
+import { resolveArtistSegments } from "../../core/resolver";
 import {
   derivePrimaryArtistFromTracks,
+  fetchAlbumReleaseYears,
   fetchPlaylistDetails,
   fetchSidebarLibrary,
   fetchUserPlaylists,
@@ -8,7 +10,7 @@ import {
   playContext,
   type PlaylistSummary,
 } from "../../core/spotifyApi";
-import { store } from "../../core/storage";
+import { getReleaseTypeLabel, store } from "../../core/storage";
 import type {
   LibraryFilterOption,
   LibrarySortOption,
@@ -25,6 +27,7 @@ const SORT_OPTIONS: Array<{ value: LibrarySortOption; label: string }> = [
   { value: "recent", label: "Recently added" },
   { value: "title", label: "Alphabetical" },
   { value: "artist", label: "Creator" },
+  { value: "year", label: "Release year" },
 ];
 
 const FILTER_OPTIONS: Array<{ value: LibraryFilterOption; label: string }> = [
@@ -46,6 +49,14 @@ function SearchIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
       <path d="M7 1.75a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5zM.25 7a6.75 6.75 0 1 1 12.096 4.12l3.184 3.185a.75.75 0 1 1-1.06 1.06L11.304 12.2A6.75 6.75 0 0 1 .25 7z" />
+    </svg>
+  );
+}
+
+function ClearIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M2.47 2.47a.75.75 0 0 1 1.06 0L8 6.94l4.47-4.47a.75.75 0 1 1 1.06 1.06L9.06 8l4.47 4.47a.75.75 0 1 1-1.06 1.06L8 9.06l-4.47 4.47a.75.75 0 0 1-1.06-1.06L6.94 8 2.47 3.53a.75.75 0 0 1 0-1.06z" />
     </svg>
   );
 }
@@ -129,10 +140,22 @@ function ArtistPlaceholderIcon() {
 }
 
 function normalizeSortSetting(value: LibrarySortOption | string | undefined): LibrarySortOption {
-  if (value === "recents" || value === "recent" || value === "title" || value === "artist") {
+  if (
+    value === "recents" ||
+    value === "recent" ||
+    value === "title" ||
+    value === "artist" ||
+    value === "year"
+  ) {
     return value;
   }
   return "recents";
+}
+
+function parseSortableYear(year: string | undefined): number {
+  if (!year) return 0;
+  const n = Number.parseInt(year.trim(), 10);
+  return Number.isFinite(n) && n >= 1000 && n <= 9999 ? n : 0;
 }
 
 function normalizeFilterSetting(
@@ -171,9 +194,20 @@ export function AlbumGridView() {
   );
   const [sortMenuOpen, setSortMenuOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [albumYears, setAlbumYears] = React.useState<Record<string, string>>({});
   const [fallbackImages, setFallbackImages] = React.useState<Record<string, string>>({});
   const [brokenImages, setBrokenImages] = React.useState<Record<string, boolean>>({});
+  const [contextMenu, setContextMenu] = React.useState<{
+    item: UnifiedLibraryItem;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [contextMenuPos, setContextMenuPos] = React.useState<{ left: number; top: number } | null>(
+    null
+  );
   const sortMenuRef = React.useRef<HTMLDivElement>(null);
+  const searchInputRef = React.useRef<HTMLInputElement>(null);
+  const contextMenuRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => store.subscribe(setState), []);
 
@@ -203,6 +237,45 @@ export function AlbumGridView() {
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [sortMenuOpen]);
+
+  // Close card context menu on outside click, Escape, scroll, or resize
+  React.useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onPointerDown = (e: MouseEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        close();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [contextMenu]);
+
+  // Clamp context menu inside viewport bounds
+  React.useEffect(() => {
+    if (!contextMenu) {
+      setContextMenuPos(null);
+      return;
+    }
+    const menuEl = contextMenuRef.current;
+    const menuW = menuEl?.offsetWidth ?? 210;
+    const menuH = menuEl?.offsetHeight ?? 160;
+    const pad = 12;
+    const left = Math.max(pad, Math.min(contextMenu.x, window.innerWidth - menuW - pad));
+    const top = Math.max(pad, Math.min(contextMenu.y, window.innerHeight - menuH - pad));
+    setContextMenuPos({ left, top });
+  }, [contextMenu]);
 
   const loadLibrary = React.useCallback(
     async (sort: LibrarySortOption, showSpinner: boolean) => {
@@ -294,6 +367,30 @@ export function AlbumGridView() {
     };
   }, [customAlbumUrisKey, playlists]);
 
+  // Lazily hydrate release years for official saved albums when sorting by Release year
+  React.useEffect(() => {
+    if (sortBy !== "year") return;
+    const missingAlbumUris = rawLibrary
+      .filter(
+        (item) =>
+          item.kind === "album" &&
+          item.uri.startsWith("spotify:album:") &&
+          !item.releaseYear &&
+          !albumYears[item.uri]
+      )
+      .map((item) => item.uri);
+    if (missingAlbumUris.length === 0) return;
+
+    let cancelled = false;
+    void fetchAlbumReleaseYears(missingAlbumUris).then((fetched) => {
+      if (cancelled || Object.keys(fetched).length === 0) return;
+      setAlbumYears((prev) => ({ ...prev, ...fetched }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sortBy, rawLibrary, albumYears]);
+
   // Overlay Custom Album flags onto the live sidebar items (preserving exact Spotify sidebar sort order!)
   const libraryItems = React.useMemo<UnifiedLibraryItem[]>(() => {
     const playlistByUri = new Map(playlists.map((p) => [p.uri, p]));
@@ -317,11 +414,14 @@ export function AlbumGridView() {
             creatorUri: null,
             imageUrl: resolvedImageUrl,
             releaseYear: cfg.releaseYear ?? item.releaseYear,
+            releaseType: getReleaseTypeLabel(cfg),
           };
         }
         if (resolvedImageUrl !== item.imageUrl) {
           return { ...item, imageUrl: resolvedImageUrl };
         }
+      } else if (item.kind === "album" && !item.releaseYear && albumYears[item.uri]) {
+        return { ...item, releaseYear: albumYears[item.uri] };
       }
       return item;
     });
@@ -342,6 +442,7 @@ export function AlbumGridView() {
         creatorUri: null,
         imageUrl: pl?.imageUrl ?? null,
         releaseYear: cfg.releaseYear ?? "",
+        releaseType: getReleaseTypeLabel(cfg),
         pinned: false,
         addedAt: cfg.createdAt || pl?.addedAt || 0,
         lastPlayedAt: 0,
@@ -352,7 +453,7 @@ export function AlbumGridView() {
     }
 
     return merged;
-  }, [rawLibrary, playlists, state.albums]);
+  }, [rawLibrary, playlists, state.albums, albumYears]);
 
   const visibleItems = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -377,6 +478,18 @@ export function AlbumGridView() {
       });
     }
 
+    // For Release year sort, keep pinned items first, then newest -> oldest, undated items last
+    if (sortBy === "year") {
+      return [...filtered].sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        if (a.pinned && b.pinned) return a.sidebarIndex - b.sidebarIndex;
+        const yearA = parseSortableYear(a.releaseYear);
+        const yearB = parseSortableYear(b.releaseYear);
+        if (yearA !== yearB) return yearB - yearA;
+        return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+      });
+    }
+
     // Recents, Recently added, and Alphabetical use Spotify's exact sidebar LibraryAPI order
     return [...filtered].sort((a, b) => a.sidebarIndex - b.sidebarIndex);
   }, [libraryItems, filterBy, searchQuery, sortBy]);
@@ -395,12 +508,67 @@ export function AlbumGridView() {
   };
 
   const handleOpenItem = (item: UnifiedLibraryItem) => {
+    setContextMenu(null);
     try {
       sessionStorage.setItem(FROM_ALBUMS_SESSION_KEY, "1");
     } catch {
       // Ignore
     }
     navigateToUri(item.uri);
+  };
+
+  const handleCardContextMenu = (e: any, item: UnifiedLibraryItem) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setSortMenuOpen(false);
+    setContextMenu({
+      item,
+      x: Number(e.clientX) || 0,
+      y: Number(e.clientY) || 0,
+    });
+  };
+
+  const handleGoToItemArtist = async (item: UnifiedLibraryItem) => {
+    setContextMenu(null);
+    if (item.creatorUri) {
+      navigateToUri(item.creatorUri);
+      return;
+    }
+    const artistName = item.creatorName?.trim();
+    if (!artistName) return;
+    const segments = await resolveArtistSegments(artistName);
+    const matched = segments.find((s) => s.uri);
+    if (matched?.uri) {
+      navigateToUri(matched.uri);
+    } else {
+      Spicetify.showNotification(`No exact artist match for "${artistName}".`, true);
+    }
+  };
+
+  const handleToggleItemAlbum = (item: UnifiedLibraryItem) => {
+    setContextMenu(null);
+    const nowAlbum = store.toggleCustomAlbum(item.uri, {
+      cachedName: item.name,
+      cachedImageUrl: item.imageUrl ?? undefined,
+    });
+    Spicetify.showNotification(
+      nowAlbum ? `Marked "${item.name}" as an album` : `Unmarked "${item.name}" as an album`
+    );
+  };
+
+  const handleToggleItemExplicit = (item: UnifiedLibraryItem) => {
+    setContextMenu(null);
+    const nowExplicit = store.togglePlaylistExplicit(item.uri);
+    void fetchPlaylistDetails(item.uri).then((details) => {
+      if (details) {
+        store.clearTrackExplicitOverrides(details.tracks.map((t) => t.uri));
+      }
+    });
+    Spicetify.showNotification(
+      nowExplicit
+        ? `Marked "${item.name}" explicit`
+        : `Removed explicit tag from "${item.name}"`
+    );
   };
 
   const currentSortLabel =
@@ -420,6 +588,7 @@ export function AlbumGridView() {
     }
 
     if (item.kind === "album") {
+      const typeLabel = item.releaseType ?? "Album";
       const artistNode = (
         <ExactArtistLinks
           artists={[{ name: item.creatorName, uri: item.creatorUri ?? null }]}
@@ -428,7 +597,8 @@ export function AlbumGridView() {
       );
       return (
         <span className="lfp-card-subtitle-text">
-          Album{item.creatorName ? <> • {artistNode}</> : null}
+          {typeLabel}
+          {item.creatorName ? <> • {artistNode}</> : null}
         </span>
       );
     }
@@ -504,12 +674,37 @@ export function AlbumGridView() {
               <SearchIcon />
             </span>
             <input
+              ref={searchInputRef}
               type="text"
               className="lfp-search-input"
               placeholder="Search in Your Library"
               value={searchQuery}
               onChange={(e: any) => setSearchQuery(e.target.value)}
+              onKeyDown={(e: any) => {
+                if (e.key === "Escape") {
+                  if (searchQuery) {
+                    e.preventDefault();
+                    setSearchQuery("");
+                  } else {
+                    searchInputRef.current?.blur();
+                  }
+                }
+              }}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                className="lfp-search-clear"
+                aria-label="Clear search"
+                title="Clear search"
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
+              >
+                <ClearIcon />
+              </button>
+            )}
           </div>
 
           <div className="lfp-sort-menu-wrap" ref={sortMenuRef}>
@@ -585,6 +780,7 @@ export function AlbumGridView() {
                 key={item.uri}
                 className="lfp-album-card"
                 onClick={() => handleOpenItem(item)}
+                onContextMenu={(e: any) => handleCardContextMenu(e, item)}
               >
                 <div
                   className={`lfp-cover-wrap ${isArtist ? "lfp-cover-wrap--artist" : ""}`}
@@ -650,6 +846,90 @@ export function AlbumGridView() {
           })}
         </div>
       )}
+
+      {contextMenu && (() => {
+        const item = contextMenu.item;
+        const canPlay =
+          item.kind === "album" ||
+          item.kind === "playlist" ||
+          item.kind === "artist" ||
+          item.kind === "show";
+        const isUserPlaylist = item.uri.startsWith("spotify:playlist:");
+        const isAlbum = isUserPlaylist ? store.isCustomAlbum(item.uri) : false;
+        const isExplicit = isUserPlaylist ? store.isPlaylistExplicit(item.uri) : false;
+        const canGoToArtist =
+          item.kind === "album" && Boolean(item.creatorUri || item.creatorName?.trim());
+
+        return (
+          <div
+            ref={contextMenuRef}
+            className="lfp-context-menu"
+            role="menu"
+            style={{
+              left: `${contextMenuPos?.left ?? contextMenu.x}px`,
+              top: `${contextMenuPos?.top ?? contextMenu.y}px`,
+              visibility: contextMenuPos ? "visible" : "hidden",
+            }}
+            onContextMenu={(e: any) => e.preventDefault()}
+          >
+            {canPlay ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="lfp-context-menu-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  playContext(item.uri);
+                }}
+              >
+                Play
+              </button>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                className="lfp-context-menu-item"
+                onClick={() => handleOpenItem(item)}
+              >
+                Open
+              </button>
+            )}
+
+            {canGoToArtist && (
+              <button
+                type="button"
+                role="menuitem"
+                className="lfp-context-menu-item"
+                onClick={() => void handleGoToItemArtist(item)}
+              >
+                Go to artist
+              </button>
+            )}
+
+            {isUserPlaylist && (
+              <>
+                <div className="lfp-context-menu-divider" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="lfp-context-menu-item"
+                  onClick={() => handleToggleItemAlbum(item)}
+                >
+                  {isAlbum ? "Unmark as album" : "Mark as album"}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="lfp-context-menu-item"
+                  onClick={() => handleToggleItemExplicit(item)}
+                >
+                  {isExplicit ? "Remove explicit" : "Mark explicit"}
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

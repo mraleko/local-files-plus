@@ -26,7 +26,7 @@ Turn playlists into real albums, browse an Apple Music–style library, link loc
 ## What It Does
 
 ### Full-Page Library
-Click the **Library** icon in the top bar to browse your library in a clean, full-screen grid — with **All / Albums / Playlists / Artists** filter pills, instant search, and the exact same pins & sorting as your Spotify sidebar.
+Click the **Library** icon in the top bar to browse your library in a clean, full-screen grid — with **All / Albums / Playlists / Artists** filter pills, right-click actions, instant search, and sorting (including **Release year**).
 
 <img src="docs/screenshots/library-view.png" alt="Full-Page Library Grid with Albums filter" width="100%" />
 
@@ -50,9 +50,9 @@ Local songs automatically link to their real Spotify artist (and album) whenever
 <img src="docs/screenshots/custom-album-view.png" alt="Local file album with live About the artist and On tour cards" width="100%" />
 <sub>All 7 tracks in <em>overseas</em> are local files — displaying live artist info, tour dates, release year, and Explicit badges.</sub>
 
-### Native Artist & Release Year Editing
-- Open Spotify's normal **Edit details** popup on any Custom Album to set the **Artist** and optional **Year**.
-- Right-click any song on Spotify's **Local Files** page → **Create album** to automatically group every local track with that album name into a ready-to-play Custom Album.
+### Native Artist, Type & Release Year Editing
+- Open Spotify's normal **Edit details** popup on any Custom Album to set the **Artist**, **Type** (`Album`, `EP`, `Single`, `Mixtape`), and optional **Year**.
+- Right-click any song on **Local Files** → **Create album** to group every track sharing that album tag — or multi-select specific songs and click **Create album from selected**.
 
 <p align="center">
   <img src="docs/screenshots/edit-details-crop.png" alt="Edit Details Modal with Artist and Release Year" width="520" />
@@ -107,8 +107,8 @@ Requires the desktop [Spotify](https://www.spotify.com/download/) app *(not Micr
 | --- | --- |
 | **Open full-page Library** | Click the **Library** grid icon in the top bar (use **← Library** inside any album/playlist to jump back). |
 | **Turn a playlist into an album** | Right-click any playlist → **Mark as album**. |
-| **Create an album from Local Files** | Open **Local Files**, right-click any song that has an album tag → **Create album**. |
-| **Set Album Artist & Year** | Open a Custom Album → `⋯` → **Edit details** → type the **Artist** and optional **Year** → **Save**. |
+| **Create an album from Local Files** | Right-click a song with an album tag → **Create album**, or select multiple songs → **Create album from selected**. |
+| **Set Artist, Type & Year** | Open a Custom Album → `⋯` → **Edit details** → set **Artist**, **Album/EP/Single/Mixtape**, and **Year** → **Save**. |
 | **Add Explicit (`E`) badges** | Right-click an entire album/playlist → **Mark explicit**, or right-click individual songs to toggle them. |
 
 ---

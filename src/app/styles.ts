@@ -169,12 +169,34 @@ const APP_CSS = `
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid transparent;
   border-radius: 999px;
-  padding: 8px 14px 8px 36px;
+  padding: 8px 32px 8px 36px;
   font-size: 13px;
   color: var(--spice-text, #ffffff);
   width: 240px;
   outline: none;
   transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.lfp-search-clear {
+  position: absolute;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--spice-subtext, #b3b3b3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.lfp-search-clear:hover {
+  color: var(--spice-text, #ffffff);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .lfp-search-input::placeholder {
@@ -260,6 +282,48 @@ const APP_CSS = `
 .lfp-sort-option.active {
   color: var(--spice-button, #1db954);
   font-weight: 500;
+}
+
+/* ---------- Native Spotify-Style Library Card Context Menu ---------- */
+.lfp-context-menu {
+  position: fixed;
+  min-width: 196px;
+  max-width: 260px;
+  padding: 4px;
+  border-radius: 6px;
+  background: #282828;
+  box-shadow: 0 16px 24px rgba(0, 0, 0, 0.45), 0 6px 8px rgba(0, 0, 0, 0.3);
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+}
+
+.lfp-context-menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.lfp-context-menu-item:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.lfp-context-menu-divider {
+  height: 1px;
+  margin: 4px 8px;
+  background: rgba(255, 255, 255, 0.1);
 }
 
 /* ---------- Full-Page Apple Music-Style Album Grid ---------- */

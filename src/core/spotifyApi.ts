@@ -271,7 +271,9 @@ function mapRawSidebarItem(item: any, index: number): UnifiedLibraryItem | null 
       kind === "local-files"
         ? null
         : pickImageUrl(item.images ?? item.coverArt ?? item.avatar),
-    releaseYear: extractYear(item.date ?? item.releaseDate ?? item.year),
+    releaseYear: extractYear(
+      item.date ?? item.releaseDate ?? item.release_date ?? item.year ?? item.album?.release_date
+    ),
     pinned: Boolean(item.pinned),
     addedAt: toTimestamp(item.addedAt),
     lastPlayedAt: toTimestamp(item.lastPlayedAt),
@@ -419,7 +421,9 @@ export async function fetchSavedAlbums(): Promise<UnifiedAlbumCard[]> {
             artistName,
             artistUri: artists[0]?.uri ?? null,
             imageUrl: pickImageUrl(item.images ?? item.coverArt),
-            releaseYear: extractYear(item.date ?? item.releaseDate ?? item.year),
+            releaseYear: extractYear(
+      item.date ?? item.releaseDate ?? item.release_date ?? item.year ?? item.album?.release_date
+    ),
             addedAt: item.addedAt ? new Date(item.addedAt).getTime() : 0,
             trackCount: item.totalTracks ?? item.tracks?.total ?? 0,
             isCustomAlbum: false,
@@ -472,6 +476,66 @@ export async function fetchSavedAlbums(): Promise<UnifiedAlbumCard[]> {
   }
 
   return collected;
+}
+
+const albumYearMemoryCache = new Map<string, string>();
+
+/**
+ * Lazily hydrates 4-digit release years for official saved Spotify albums (spotify:album:<id>)
+ * when Spotify's sidebar LibraryAPI omits release dates. Cached in memory per session and
+ * batched in groups of 20 with HTTP 429 backoff.
+ */
+export async function fetchAlbumReleaseYears(
+  albumUris: string[]
+): Promise<Record<string, string>> {
+  const result: Record<string, string> = {};
+  const missingIds: Array<{ uri: string; id: string }> = [];
+
+  for (const uri of albumUris) {
+    if (!uri.startsWith("spotify:album:")) continue;
+    const cached = albumYearMemoryCache.get(uri);
+    if (cached !== undefined) {
+      if (cached) result[uri] = cached;
+      continue;
+    }
+    const id = extractIdFromUri(uri);
+    if (id) missingIds.push({ uri, id });
+  }
+
+  if (missingIds.length === 0 || Date.now() < searchRateLimitedUntil) {
+    return result;
+  }
+
+  const batchSize = 20;
+  for (let i = 0; i < missingIds.length; i += batchSize) {
+    if (Date.now() < searchRateLimitedUntil) break;
+    const batch = missingIds.slice(i, i + batchSize);
+    const idsParam = batch.map((b) => encodeURIComponent(b.id)).join(",");
+    try {
+      const res = await Spicetify.CosmosAsync.get(
+        `https://api.spotify.com/v1/albums?ids=${idsParam}`
+      );
+      if (res?.error?.status === 429) {
+        noteSearchRateLimit();
+        break;
+      }
+      const albums: any[] = Array.isArray(res?.albums) ? res.albums : [];
+      for (let j = 0; j < batch.length; j++) {
+        const album = albums[j];
+        const year = extractYear(album?.release_date ?? album?.date ?? album?.year);
+        albumYearMemoryCache.set(batch[j].uri, year);
+        if (year) result[batch[j].uri] = year;
+      }
+    } catch (err) {
+      if (isRateLimitError(err)) {
+        noteSearchRateLimit();
+        break;
+      }
+      break;
+    }
+  }
+
+  return result;
 }
 
 export interface PlaylistSummary {
@@ -807,6 +871,52 @@ export async function fetchPlaylistDetails(
   return null;
 }
 
+async function createPlaylistWithTracks(
+  playlistName: string,
+  trackUris: string[]
+): Promise<string | null> {
+  if (trackUris.length === 0) return null;
+
+  let createdUri: string | null = null;
+  const rootlistApi = Spicetify.Platform?.RootlistAPI;
+  if (rootlistApi?.createPlaylist) {
+    for (const args of [
+      [playlistName.trim(), { before: "start" }],
+      [playlistName.trim(), {}],
+      [playlistName.trim()],
+    ] as const) {
+      try {
+        const res = await (rootlistApi.createPlaylist as (...a: any[]) => Promise<any>)(...args);
+        const rawUri = typeof res === "string" ? res : res?.uri ?? res?.playlistUri ?? "";
+        const canonical = normalizePlaylistUri(String(rawUri));
+        if (canonical) {
+          createdUri = canonical;
+          break;
+        }
+      } catch {
+        // Try next arg signature
+      }
+    }
+  }
+
+  if (!createdUri) return null;
+
+  // Add URIs via PlaylistAPI.add (supports spotify:local: URIs and regular tracks!)
+  const playlistApi = Spicetify.Platform?.PlaylistAPI;
+  if (playlistApi?.add) {
+    for (let offset = 0; offset < trackUris.length; offset += 100) {
+      const batch = trackUris.slice(offset, offset + 100);
+      try {
+        await playlistApi.add(createdUri, batch, { after: "end" });
+      } catch {
+        await playlistApi.add(createdUri, batch, {});
+      }
+    }
+  }
+
+  return createdUri;
+}
+
 /**
  * Creates a new Spotify playlist containing all indexed local files whose album tag
  * exact-matches `albumName` (strictly via Spotify's internal LocalFilesAPI/RootlistAPI/PlaylistAPI —
@@ -870,49 +980,125 @@ export async function createAlbumPlaylistFromLocalTag(
 
   const trackUris = matchedTracks.map((t) => t.uri);
   const derivedArtist = derivePrimaryArtistFromTracks(matchedTracks, "");
-
-  // 2. Create a new playlist via RootlistAPI.createPlaylist
-  let createdUri: string | null = null;
-  const rootlistApi = Spicetify.Platform?.RootlistAPI;
-  if (rootlistApi?.createPlaylist) {
-    for (const args of [
-      [albumName.trim(), { before: "start" }],
-      [albumName.trim(), {}],
-      [albumName.trim()],
-    ] as const) {
-      try {
-        const res = await (rootlistApi.createPlaylist as (...a: any[]) => Promise<any>)(...args);
-        const rawUri = typeof res === "string" ? res : res?.uri ?? res?.playlistUri ?? "";
-        const canonical = normalizePlaylistUri(String(rawUri));
-        if (canonical) {
-          createdUri = canonical;
-          break;
-        }
-      } catch {
-        // Try next arg signature
-      }
-    }
-  }
-
+  const createdUri = await createPlaylistWithTracks(albumName.trim(), trackUris);
   if (!createdUri) return null;
-
-  // 3. Add all matching local file URIs via PlaylistAPI.add (supports spotify:local: URIs!)
-  const playlistApi = Spicetify.Platform?.PlaylistAPI;
-  if (playlistApi?.add) {
-    // Batch in chunks of 100 for reliability
-    for (let offset = 0; offset < trackUris.length; offset += 100) {
-      const batch = trackUris.slice(offset, offset + 100);
-      try {
-        await playlistApi.add(createdUri, batch, { after: "end" });
-      } catch {
-        await playlistApi.add(createdUri, batch, {});
-      }
-    }
-  }
 
   return {
     playlistUri: createdUri,
     trackCount: trackUris.length,
+    derivedArtist,
+  };
+}
+
+/**
+ * Creates a new Spotify playlist containing only the explicitly selected track URIs
+ * (preserving selection order), automatically deriving the most common album title
+ * and primary artist from track metadata.
+ */
+export async function createAlbumPlaylistFromTrackUris(
+  rawTrackUris: string[],
+  preferredName?: string
+): Promise<{
+  playlistUri: string;
+  albumName: string;
+  trackCount: number;
+  derivedArtist: string;
+} | null> {
+  const uniqueUris: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawTrackUris) {
+    const uri = String(raw ?? "").trim();
+    if (!uri || seen.has(uri)) continue;
+    if (!uri.startsWith("spotify:local:") && !uri.startsWith("spotify:track:")) continue;
+    seen.add(uri);
+    uniqueUris.push(uri);
+  }
+  if (uniqueUris.length === 0) return null;
+
+  // Map indexed local tracks for rich metadata when available
+  const localByUri = new Map<string, UnifiedTrack>();
+  if (uniqueUris.some((u) => isLocalTrackUri(u))) {
+    try {
+      const rawLocal = await Spicetify.Platform?.LocalFilesAPI?.getTracks?.();
+      const rawItems: any[] = Array.isArray(rawLocal)
+        ? rawLocal
+        : Array.isArray(rawLocal?.items)
+        ? rawLocal.items
+        : [];
+      for (let i = 0; i < rawItems.length; i++) {
+        const normalized = normalizeTrackItem(rawItems[i], i);
+        if (normalized && seen.has(normalized.uri)) {
+          localByUri.set(normalized.uri, normalized);
+        }
+      }
+    } catch (err) {
+      console.debug("[Local Files +] LocalFilesAPI.getTracks failed during multi-select:", err);
+    }
+  }
+
+  const tracks: UnifiedTrack[] = uniqueUris.map((uri, idx) => {
+    const indexed = localByUri.get(uri);
+    if (indexed) return indexed;
+    if (isLocalTrackUri(uri)) {
+      const parsed = parseLocalUri(uri);
+      return {
+        uid: `${uri}::${idx}`,
+        uri,
+        name: parsed?.track || "Unknown Track",
+        artists: parsed?.artist ? [{ name: parsed.artist, uri: null }] : [],
+        albumName: parsed?.album || "",
+        albumUri: null,
+        durationMs: (parsed?.durationSec ?? 0) * 1000,
+        isLocal: true,
+        nativeExplicit: false,
+        imageUrl: null,
+      };
+    }
+    return {
+      uid: `${uri}::${idx}`,
+      uri,
+      name: "",
+      artists: [],
+      albumName: "",
+      albumUri: null,
+      durationMs: 0,
+      isLocal: false,
+      nativeExplicit: false,
+      imageUrl: null,
+    };
+  });
+
+  // Pick the most frequent non-empty album tag among selected tracks
+  const albumCounts = new Map<string, { label: string; count: number }>();
+  for (const t of tracks) {
+    const clean = t.albumName.trim();
+    const norm = normalizeExact(clean);
+    if (!norm) continue;
+    const prev = albumCounts.get(norm);
+    if (prev) {
+      prev.count += 1;
+    } else {
+      albumCounts.set(norm, { label: clean, count: 1 });
+    }
+  }
+  let topAlbum = "";
+  let topAlbumCount = 0;
+  for (const entry of albumCounts.values()) {
+    if (entry.count > topAlbumCount) {
+      topAlbum = entry.label;
+      topAlbumCount = entry.count;
+    }
+  }
+
+  const albumName = preferredName?.trim() || topAlbum || "Untitled Album";
+  const derivedArtist = derivePrimaryArtistFromTracks(tracks, "");
+  const createdUri = await createPlaylistWithTracks(albumName, uniqueUris);
+  if (!createdUri) return null;
+
+  return {
+    playlistUri: createdUri,
+    albumName,
+    trackCount: uniqueUris.length,
     derivedArtist,
   };
 }

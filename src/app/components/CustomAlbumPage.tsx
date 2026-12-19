@@ -10,7 +10,7 @@ import {
   playContext,
   reorderPlaylistTrack,
 } from "../../core/spotifyApi";
-import { store } from "../../core/storage";
+import { getReleaseTypeLabel, store } from "../../core/storage";
 import type { UnifiedPlaylistDetails, UnifiedTrack } from "../../core/types";
 import { ExactArtistLinks } from "./ExactArtistText";
 import { EditAlbumModal } from "./Modals";
@@ -189,7 +189,7 @@ export function CustomAlbumPage({ playlistId }: CustomAlbumPageProps) {
 
               <div className="lfp-album-meta">
                 <div className="lfp-album-type-row">
-                  <span>Album</span>
+                  <span>{getReleaseTypeLabel(config)}</span>
                   {isAlbumExplicit && (
                     <span className="lfp-explicit-badge" title="Explicit Album">
                       E

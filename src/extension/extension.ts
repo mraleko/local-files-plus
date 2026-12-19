@@ -15,6 +15,7 @@ import {
 } from "../core/resolver";
 import {
   createAlbumPlaylistFromLocalTag,
+  createAlbumPlaylistFromTrackUris,
   derivePrimaryArtistFromTracks,
   fetchArtistMoreReleases,
   fetchArtistNpvProfile,
@@ -27,7 +28,12 @@ import {
   toggleFollowArtist,
   waitForSpicetify,
 } from "../core/spotifyApi";
-import { store } from "../core/storage";
+import {
+  CUSTOM_RELEASE_TYPES,
+  getReleaseTypeLabel,
+  normalizeReleaseType,
+  store,
+} from "../core/storage";
 import type {
   ArtistNpvProfile,
   ArtistReleaseItem,
@@ -262,14 +268,14 @@ const EXT_CSS = `
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
   width: 100%;
   box-sizing: border-box;
 }
 
 .lfp-edit-artist-input {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
   width: 100%;
   height: 40px;
@@ -285,9 +291,28 @@ const EXT_CSS = `
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
+.lfp-edit-type-select {
+  flex: 0 0 92px;
+  width: 92px;
+  padding: 0 26px 0 10px !important;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='rgba(255,255,255,0.72)'%3E%3Cpath d='M3.5 5.75a.75.75 0 0 1 1.06 0L8 9.19l3.44-3.44a.75.75 0 1 1 1.06 1.06l-3.97 3.97a.75.75 0 0 1-1.06 0L3.5 6.81a.75.75 0 0 1 0-1.06z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px 12px;
+}
+
+.lfp-edit-type-select option {
+  background-color: #282828;
+  color: #ffffff;
+}
+
 .lfp-edit-year-input {
-  flex: 0 0 84px;
-  width: 84px;
+  flex: 0 0 68px;
+  width: 68px;
+  padding: 0 10px !important;
 }
 
 .lfp-edit-artist-input::placeholder {
@@ -880,10 +905,6 @@ function registerContextMenus(): void {
   const getSinglePlaylist = (uris: string[]) =>
     uris.length === 1 ? normalizePlaylistUri(uris[0]) : null;
 
-  const isSingleTrack = (uris: string[]) =>
-    uris.length === 1 &&
-    (uris[0].startsWith("spotify:track:") || isLocalTrackUri(uris[0]));
-
   const isSingleLocalTrack = (uris: string[]) =>
     uris.length === 1 && isLocalTrackUri(uris[0]);
 
@@ -969,30 +990,50 @@ function registerContextMenus(): void {
     }
   ).register();
 
-  // --- Track: Mark / Remove explicit ---
+  // --- Track(s): Mark / Remove explicit (supports single or multi-select) ---
+  const isTrackSelection = (uris: string[]) =>
+    uris.length >= 1 &&
+    uris.every((u) => Boolean(u && (u.startsWith("spotify:track:") || isLocalTrackUri(u))));
+
   new Spicetify.ContextMenu.Item(
     "Mark explicit",
     (uris) => {
-      store.toggleTrackExplicit(uris[0], false, getCurrentPlaylistUriFromPath());
-      Spicetify.showNotification("Marked song explicit");
+      const plUri = getCurrentPlaylistUriFromPath();
+      for (const uri of uris) {
+        if (!store.isTrackExplicit(uri, plUri, false)) {
+          store.toggleTrackExplicit(uri, false, plUri);
+        }
+      }
+      Spicetify.showNotification(
+        uris.length === 1 ? "Marked song explicit" : `Marked ${uris.length} songs explicit`
+      );
     },
     (uris) => {
-      if (!isSingleTrack(uris)) return false;
+      if (!isTrackSelection(uris)) return false;
       const plUri = getCurrentPlaylistUriFromPath();
-      return !store.isTrackExplicit(uris[0], plUri, false);
+      return uris.some((uri) => !store.isTrackExplicit(uri, plUri, false));
     }
   ).register();
 
   new Spicetify.ContextMenu.Item(
     "Remove explicit",
     (uris) => {
-      store.toggleTrackExplicit(uris[0], true, getCurrentPlaylistUriFromPath());
-      Spicetify.showNotification("Removed explicit tag");
+      const plUri = getCurrentPlaylistUriFromPath();
+      for (const uri of uris) {
+        if (store.isTrackExplicit(uri, plUri, false)) {
+          store.toggleTrackExplicit(uri, true, plUri);
+        }
+      }
+      Spicetify.showNotification(
+        uris.length === 1
+          ? "Removed explicit tag"
+          : `Removed explicit tag from ${uris.length} songs`
+      );
     },
     (uris) => {
-      if (!isSingleTrack(uris)) return false;
+      if (!isTrackSelection(uris)) return false;
       const plUri = getCurrentPlaylistUriFromPath();
-      return store.isTrackExplicit(uris[0], plUri, false);
+      return uris.some((uri) => store.isTrackExplicit(uri, plUri, false));
     }
   ).register();
 
@@ -1074,6 +1115,33 @@ function registerContextMenus(): void {
       isLocalFilesPage() &&
       isSingleLocalTrack(uris) &&
       Boolean(parseLocalUri(uris[0])?.album?.trim())
+  ).register();
+
+  // --- Multi-select: Create album from only the selected songs (works on Local Files or playlists) ---
+  new Spicetify.ContextMenu.Item(
+    "Create album from selected",
+    async (uris) => {
+      Spicetify.showNotification(`Creating album from ${uris.length} selected songs...`);
+      const created = await createAlbumPlaylistFromTrackUris(uris);
+      if (!created) {
+        Spicetify.showNotification("Could not create album from selected songs.", true);
+        return;
+      }
+
+      store.updateCustomAlbum(created.playlistUri, {
+        isAlbum: true,
+        cachedName: created.albumName,
+        derivedArtist: created.derivedArtist || undefined,
+      });
+      Spicetify.showNotification(
+        `Created album "${created.albumName}" (${created.trackCount} ${
+          created.trackCount === 1 ? "song" : "songs"
+        })`
+      );
+      navigateToUri(created.playlistUri);
+      void syncPlaylistMetadata(created.playlistUri);
+    },
+    (uris) => uris.length > 1 && isTrackSelection(uris)
   ).register();
 }
 
@@ -2139,7 +2207,8 @@ function enhancePlaylistHeader(playlistUri: string): void {
   );
   if (!headerRoot) return;
 
-  // 1. Entity type label ("Playlist" -> "Album")
+  // 1. Entity type label ("Playlist" -> "Album" / "EP" / "Single" / "Mixtape")
+  const releaseTypeLabel = isAlbum ? getReleaseTypeLabel(store.getAlbumConfig(playlistUri)) : "";
   const candidates = headerRoot.querySelectorAll<HTMLElement>(
     '.main-entityHeader-subtitle, .main-entityHeader-headerText span, [data-testid="entityTitle"] ~ span, section span'
   );
@@ -2152,9 +2221,11 @@ function enhancePlaylistHeader(playlistUri: string): void {
     if (isAlbum) {
       if (!el.dataset.lfpOrigType && /^(public |private )?playlist$/i.test(raw)) {
         el.dataset.lfpOrigType = raw;
-        el.textContent = "Album";
+        el.textContent = releaseTypeLabel;
       } else if (el.dataset.lfpOrigType) {
-        el.textContent = "Album";
+        if (el.textContent !== releaseTypeLabel) {
+          el.textContent = releaseTypeLabel;
+        }
       }
     } else if (el.dataset.lfpOrigType) {
       el.textContent = el.dataset.lfpOrigType;
@@ -2454,12 +2525,13 @@ function enhanceLibrarySidebar(): void {
 
       if (matchedCfg) {
         const artistLabel = matchedCfg.customArtist || matchedCfg.derivedArtist;
+        const releaseTypeLabel = getReleaseTypeLabel(matchedCfg);
         const base = orig ?? current;
 
         if (/\bPlaylist\b/.test(base)) {
           if (orig === undefined) sidebarOriginalText.set(node, current);
           sawPlaylistType = true;
-          let nextText = base.replace(/\bPlaylist\b/, "Album");
+          let nextText = base.replace(/\bPlaylist\b/, releaseTypeLabel);
           // Single text node case: "Playlist • Alec"
           if (artistLabel && /\s*•\s*\S+/.test(nextText)) {
             nextText = nextText.replace(/(\s*•\s*).+$/, `$1${artistLabel}`);
@@ -4836,6 +4908,18 @@ function enhanceEditDetailsModal(): void {
   input.autocomplete = "off";
   input.spellcheck = false;
 
+  const typeSelect = document.createElement("select");
+  typeSelect.id = "lfp-edit-album-type-select";
+  typeSelect.className = "lfp-edit-artist-input lfp-edit-type-select";
+  typeSelect.setAttribute("aria-label", "Release type");
+  for (const t of CUSTOM_RELEASE_TYPES) {
+    const opt = document.createElement("option");
+    opt.value = t;
+    opt.textContent = t;
+    typeSelect.appendChild(opt);
+  }
+  typeSelect.value = getReleaseTypeLabel(cfg);
+
   const yearInput = document.createElement("input");
   yearInput.id = "lfp-edit-album-year-input";
   yearInput.type = "text";
@@ -4848,13 +4932,13 @@ function enhanceEditDetailsModal(): void {
   yearInput.autocomplete = "off";
   yearInput.spellcheck = false;
 
-  // Match the Name input's exact computed styling so both inputs look 100% native
+  // Match the Name input's exact computed styling so all inputs look 100% native
   if (nameInput) {
     const cs = getComputedStyle(nameInput);
-    for (const el of [input, yearInput]) {
+    for (const el of [input, typeSelect, yearInput]) {
       if (cs.height && cs.height !== "auto") el.style.height = cs.height;
       if (cs.borderRadius) el.style.borderRadius = cs.borderRadius;
-      if (cs.padding) el.style.padding = cs.padding;
+      if (el === input && cs.padding) el.style.padding = cs.padding;
       if (cs.fontSize) el.style.fontSize = cs.fontSize;
       if (cs.backgroundColor) el.style.backgroundColor = cs.backgroundColor;
     }
@@ -4864,6 +4948,7 @@ function enhanceEditDetailsModal(): void {
     if (!targetUri) return;
     const nextVal = input.value.trim();
     const nextYear = yearInput.value.replace(/[^\d]/g, "").slice(0, 4);
+    const nextType = normalizeReleaseType(typeSelect.value);
     const nextName = nameInput?.value?.trim();
     const currentCfg = store.getAlbumConfig(targetUri);
     const derived = currentCfg?.derivedArtist ?? "";
@@ -4875,17 +4960,19 @@ function enhanceEditDetailsModal(): void {
     store.updateCustomAlbum(targetUri, {
       customArtist: shouldClearCustom ? undefined : nextVal,
       releaseYear: nextYear || undefined,
+      releaseType: nextType && nextType !== "Album" ? nextType : undefined,
       ...(nextName ? { cachedName: nextName } : {}),
     });
   };
 
   // Prevent Space / letter keys from triggering Spotify's global playback shortcuts while typing
-  for (const field of [input, yearInput]) {
+  for (const field of [input, typeSelect, yearInput]) {
     for (const evtName of ["keydown", "keyup", "keypress"] as const) {
-      field.addEventListener(evtName, (e) => {
+      field.addEventListener(evtName, (evt) => {
+        const e = evt as KeyboardEvent;
         if (e.key === "Escape") return;
         e.stopPropagation();
-        if (evtName === "keydown" && e.key === "Enter") {
+        if (evtName === "keydown" && e.key === "Enter" && field !== typeSelect) {
           e.preventDefault();
           commitArtist();
           if (saveBtn) {
@@ -4897,6 +4984,7 @@ function enhanceEditDetailsModal(): void {
   }
 
   wrap.appendChild(input);
+  wrap.appendChild(typeSelect);
   wrap.appendChild(yearInput);
 
   // Hook Save button & enclosing form submission so clicking Save persists artist too

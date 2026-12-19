@@ -1,5 +1,6 @@
 export type LibrarySortOption = "recents" | "recent" | "title" | "artist" | "year";
 export type LibraryFilterOption = "all" | "albums" | "playlists" | "artists";
+export type CustomReleaseType = "Album" | "EP" | "Single" | "Mixtape";
 export type LibraryItemKind =
   | "album"
   | "playlist"
@@ -26,6 +27,8 @@ export interface CustomAlbumConfig {
   customArtist?: string;
   /** Optional release year override (e.g. "2022") */
   releaseYear?: string;
+  /** Optional release type label (defaults to "Album") */
+  releaseType?: CustomReleaseType;
   /** Epoch ms when marked */
   createdAt: number;
 }
@@ -105,6 +108,7 @@ export interface UnifiedLibraryItem {
   creatorUri?: string | null;
   imageUrl: string | null;
   releaseYear: string;
+  releaseType?: CustomReleaseType;
   pinned: boolean;
   addedAt: number;
   lastPlayedAt: number;
