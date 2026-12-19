@@ -2581,10 +2581,22 @@ async function enhanceLocalArtistElement(
     return;
   }
 
-  // Multi-artist local tag — mirror `el`'s tag, classes, and computed typography so
-  // multi-artist rows match single-artist font size, weight, color, and grid placement
+  // Multi-artist local tag — mirror the leaf text element's tag, classes, and computed
+  // typography so multi-artist rows match single-artist font size, weight, color, and layout
   const existingBadge = el.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]');
-  const computed = window.getComputedStyle(el);
+  let styleSource: HTMLElement = el;
+  const styleWalker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let firstTextNode: Text | null;
+  while ((firstTextNode = styleWalker.nextNode() as Text | null)) {
+    if ((firstTextNode.nodeValue ?? "").trim()) {
+      const p = firstTextNode.parentElement;
+      if (p && !p.closest('[data-lfp-explicit-badge="true"]')) {
+        styleSource = p;
+        break;
+      }
+    }
+  }
+  const computed = window.getComputedStyle(styleSource);
   const tagName =
     el.tagName === "DIV" || el.tagName === "P" || el.tagName === "SPAN"
       ? el.tagName.toLowerCase()
@@ -2592,7 +2604,8 @@ async function enhanceLocalArtistElement(
   const container = document.createElement(tagName);
   const inheritedClasses = Array.from(el.classList).filter((c) => c !== "lfp-ext-link");
   container.className = [...inheritedClasses, "lfp-ext-multi-artist"].join(" ");
-  const encoreId = el.getAttribute("data-encore-id");
+  const encoreId =
+    el.getAttribute("data-encore-id") ?? styleSource.getAttribute("data-encore-id");
   if (encoreId) {
     container.setAttribute("data-encore-id", encoreId);
   }
@@ -2601,7 +2614,7 @@ async function enhanceLocalArtistElement(
   container.style.lineHeight = computed.lineHeight;
   container.style.fontFamily = computed.fontFamily;
   container.style.letterSpacing = computed.letterSpacing;
-  if (inheritedClasses.length === 0) {
+  if (inheritedClasses.length === 0 || styleSource !== el) {
     container.style.color = computed.color;
   }
   container.dataset.lfpMultiFor = "true";
@@ -3389,10 +3402,21 @@ function findNowPlayingArtistElement(widget: HTMLElement): HTMLElement | null {
     widget.querySelector<HTMLElement>('[data-testid="context-item-info-subtitles"]') ??
     widget.querySelector<HTMLElement>(".main-trackInfo-artists");
   if (direct) {
-    const inner = direct.querySelector<HTMLElement>(
-      'span:not([data-lfp-explicit-badge="true"]), [data-encore-id="text"]'
-    );
-    return inner ?? direct;
+    // Find the actual leaf text element inside the subtitle container (skipping outer
+    // marquee/scroll wrapper spans so multi-artist links keep the exact 12px subtitle style)
+    const walker = document.createTreeWalker(direct, NodeFilter.SHOW_TEXT);
+    let textNode: Text | null;
+    while ((textNode = walker.nextNode() as Text | null)) {
+      const val = (textNode.nodeValue ?? "").trim();
+      if (!val || val === "E" || val === "Explicit") continue;
+      const parent = textNode.parentElement;
+      if (!parent) continue;
+      if (parent.closest('[data-lfp-explicit-badge="true"], [data-lfp-multi-for="true"]')) {
+        continue;
+      }
+      return parent;
+    }
+    return direct;
   }
 
   // Strategy B: Spotify 1.3.x `.main-nowPlayingWidget-trackInfo` (2nd text line)
