@@ -191,6 +191,30 @@ const EXT_CSS = `
   min-width: 0;
 }
 
+[data-testid="now-playing-widget"] .lfp-ext-multi-artist,
+.main-nowPlayingWidget-nowPlaying .lfp-ext-multi-artist {
+  display: inline-block !important;
+  font-size: 0.75rem !important;
+  line-height: 1.4 !important;
+  font-weight: 400 !important;
+  color: var(--text-subdued, var(--spice-subtext, #b3b3b3)) !important;
+  white-space: nowrap !important;
+}
+
+[data-testid="now-playing-widget"] .lfp-ext-multi-artist .lfp-ext-link,
+.main-nowPlayingWidget-nowPlaying .lfp-ext-multi-artist .lfp-ext-link {
+  font-size: inherit !important;
+  line-height: inherit !important;
+  font-weight: inherit !important;
+  color: inherit !important;
+}
+
+[data-testid="now-playing-widget"] .lfp-ext-multi-artist .lfp-ext-link:hover,
+.main-nowPlayingWidget-nowPlaying .lfp-ext-multi-artist .lfp-ext-link:hover {
+  color: var(--spice-text, #ffffff) !important;
+  text-decoration: underline !important;
+}
+
 .lfp-ext-back-to-albums {
   position: absolute;
   top: 14px;
@@ -2597,6 +2621,7 @@ async function enhanceLocalArtistElement(
     }
   }
   const computed = window.getComputedStyle(styleSource);
+  const elComputed = styleSource === el ? computed : window.getComputedStyle(el);
   const tagName =
     el.tagName === "DIV" || el.tagName === "P" || el.tagName === "SPAN"
       ? el.tagName.toLowerCase()
@@ -2614,6 +2639,12 @@ async function enhanceLocalArtistElement(
   container.style.lineHeight = computed.lineHeight;
   container.style.fontFamily = computed.fontFamily;
   container.style.letterSpacing = computed.letterSpacing;
+  if (elComputed.paddingLeft && elComputed.paddingLeft !== "0px") {
+    container.style.paddingLeft = elComputed.paddingLeft;
+  }
+  if (elComputed.paddingRight && elComputed.paddingRight !== "0px") {
+    container.style.paddingRight = elComputed.paddingRight;
+  }
   if (inheritedClasses.length === 0 || styleSource !== el) {
     container.style.color = computed.color;
   }
@@ -2623,6 +2654,14 @@ async function enhanceLocalArtistElement(
     container.appendChild(existingBadge);
   }
 
+  // Wrap links + separators in a single inline span so flex containers on `el`
+  // never collapse the space in ", " between artist names.
+  const textSpan = document.createElement("span");
+  textSpan.style.display = "inline";
+  textSpan.style.fontSize = "inherit";
+  textSpan.style.fontWeight = "inherit";
+  textSpan.style.lineHeight = "inherit";
+
   for (const seg of segments) {
     if (seg.uri) {
       const a = document.createElement("span");
@@ -2631,14 +2670,19 @@ async function enhanceLocalArtistElement(
       a.setAttribute("title", `Go to artist: ${seg.text}`);
       a.setAttribute("draggable", "false");
       a.textContent = seg.text;
-      container.appendChild(a);
+      textSpan.appendChild(a);
     } else {
-      container.appendChild(document.createTextNode(seg.text));
+      textSpan.appendChild(document.createTextNode(seg.text));
     }
     if (seg.separator) {
-      container.appendChild(document.createTextNode(seg.separator));
+      const sep = document.createElement("span");
+      sep.style.whiteSpace = "pre";
+      sep.textContent = seg.separator;
+      textSpan.appendChild(sep);
     }
   }
+
+  container.appendChild(textSpan);
 
   el.style.display = "none";
   el.parentElement?.insertBefore(container, el.nextSibling);
