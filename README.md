@@ -5,8 +5,8 @@
 **Make local files feel truly native in Spotify.**  
 Turn playlists into real albums, browse an Apple Music–style library, link local songs to real artists, and keep your custom covers everywhere.
 
-[![Latest Release](https://img.shields.io/github/v/release/mraleko/local-files-plus?style=for-the-badge&color=1DB954&label=Download)](https://github.com/mraleko/local-files-plus/releases/latest)
-[![Platforms](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-Spicetify-222222?style=for-the-badge)](https://spicetify.app)
+[![Latest Release](https://img.shields.io/github/v/release/mraleko/local-files-plus?style=for-the-badge&color=1DB954&label=Version)](https://github.com/mraleko/local-files-plus/releases/latest)
+[![Platforms](https://img.shields.io/badge/Works%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-222222?style=for-the-badge)](#install)
 [![License](https://img.shields.io/github/license/mraleko/local-files-plus?style=for-the-badge&color=444444)](LICENSE)
 
 [What It Does](#what-it-does) • [Install](#install) • [How to Use](#how-to-use) • [FAQ](#faq)
