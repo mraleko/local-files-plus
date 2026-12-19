@@ -521,6 +521,7 @@ export function AlbumGridView() {
     e.preventDefault();
     e.stopPropagation();
     setSortMenuOpen(false);
+    setContextMenuPos(null);
     setContextMenu({
       item,
       x: Number(e.clientX) || 0,
@@ -860,7 +861,7 @@ export function AlbumGridView() {
         const canGoToArtist =
           item.kind === "album" && Boolean(item.creatorUri || item.creatorName?.trim());
 
-        return (
+        const menuNode = (
           <div
             ref={contextMenuRef}
             className="lfp-context-menu"
@@ -929,6 +930,10 @@ export function AlbumGridView() {
             )}
           </div>
         );
+
+        return Spicetify.ReactDOM?.createPortal
+          ? Spicetify.ReactDOM.createPortal(menuNode, document.body)
+          : menuNode;
       })()}
     </div>
   );

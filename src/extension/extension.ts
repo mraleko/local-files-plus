@@ -268,7 +268,7 @@ const EXT_CSS = `
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
   width: 100%;
   box-sizing: border-box;
@@ -292,15 +292,15 @@ const EXT_CSS = `
 }
 
 .lfp-edit-type-select {
-  flex: 0 0 92px;
-  width: 92px;
-  padding: 0 26px 0 10px !important;
+  flex: 0 0 82px;
+  width: 82px;
+  padding: 0 22px 0 8px !important;
   cursor: pointer;
   appearance: none;
   -webkit-appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='rgba(255,255,255,0.72)'%3E%3Cpath d='M3.5 5.75a.75.75 0 0 1 1.06 0L8 9.19l3.44-3.44a.75.75 0 1 1 1.06 1.06l-3.97 3.97a.75.75 0 0 1-1.06 0L3.5 6.81a.75.75 0 0 1 0-1.06z'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 9px center;
+  background-position: right 7px center;
   background-size: 12px 12px;
 }
 
@@ -310,9 +310,9 @@ const EXT_CSS = `
 }
 
 .lfp-edit-year-input {
-  flex: 0 0 68px;
-  width: 68px;
-  padding: 0 10px !important;
+  flex: 0 0 58px;
+  width: 58px;
+  padding: 0 8px !important;
 }
 
 .lfp-edit-artist-input::placeholder {

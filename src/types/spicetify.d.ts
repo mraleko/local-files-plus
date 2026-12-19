@@ -49,6 +49,7 @@ declare namespace Spicetify {
 
   const ReactDOM: {
     render: (element: SpicetifyReact.ReactElement, container: Element) => void;
+    createPortal?: (children: any, container: Element) => any;
   };
 
   const showNotification: (message: string, isError?: boolean, msTimeout?: number) => void;

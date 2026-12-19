@@ -296,6 +296,12 @@ const APP_CSS = `
   z-index: 9999;
   display: flex;
   flex-direction: column;
+  font-family: var(--font-family, "CircularSp", "Helvetica Neue", Helvetica, Arial, sans-serif);
+  box-sizing: border-box;
+}
+
+.lfp-context-menu * {
+  box-sizing: border-box;
 }
 
 .lfp-context-menu-item {

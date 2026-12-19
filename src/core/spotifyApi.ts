@@ -478,18 +478,59 @@ export async function fetchSavedAlbums(): Promise<UnifiedAlbumCard[]> {
   return collected;
 }
 
+const ALBUM_YEARS_STORAGE_KEY = "local-files-plus:v1:album-years";
 const albumYearMemoryCache = new Map<string, string>();
+let albumYearCacheLoaded = false;
+let fetchedMeAlbumsThisSession = false;
+
+function loadAlbumYearStorage(): void {
+  if (albumYearCacheLoaded) return;
+  albumYearCacheLoaded = true;
+  try {
+    const raw = globalThis.localStorage?.getItem(ALBUM_YEARS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    if (parsed && typeof parsed === "object") {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (k.startsWith("spotify:album:") && typeof v === "string" && /^\d{4}$/.test(v)) {
+          albumYearMemoryCache.set(k, v);
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+}
+
+function saveAlbumYearStorage(): void {
+  try {
+    const out: Record<string, string> = {};
+    let count = 0;
+    for (const [k, v] of albumYearMemoryCache.entries()) {
+      if (v && /^\d{4}$/.test(v)) {
+        out[k] = v;
+        count++;
+        if (count >= 1500) break;
+      }
+    }
+    globalThis.localStorage?.setItem(ALBUM_YEARS_STORAGE_KEY, JSON.stringify(out));
+  } catch {
+    // Ignore storage write errors
+  }
+}
 
 /**
  * Lazily hydrates 4-digit release years for official saved Spotify albums (spotify:album:<id>)
- * when Spotify's sidebar LibraryAPI omits release dates. Cached in memory per session and
- * batched in groups of 20 with HTTP 429 backoff.
+ * when Spotify's sidebar LibraryAPI omits release dates. Uses /v1/me/albums first (50 per page),
+ * falling back to GraphQL getAlbum, and caches resolved years persistently in localStorage.
  */
 export async function fetchAlbumReleaseYears(
   albumUris: string[]
 ): Promise<Record<string, string>> {
+  loadAlbumYearStorage();
+
   const result: Record<string, string> = {};
-  const missingIds: Array<{ uri: string; id: string }> = [];
+  const needed = new Set<string>();
 
   for (const uri of albumUris) {
     if (!uri.startsWith("spotify:album:")) continue;
@@ -498,41 +539,145 @@ export async function fetchAlbumReleaseYears(
       if (cached) result[uri] = cached;
       continue;
     }
-    const id = extractIdFromUri(uri);
-    if (id) missingIds.push({ uri, id });
+    needed.add(uri);
   }
 
-  if (missingIds.length === 0 || Date.now() < searchRateLimitedUntil) {
+  if (needed.size === 0 || Date.now() < searchRateLimitedUntil) {
     return result;
   }
 
-  const batchSize = 20;
-  for (let i = 0; i < missingIds.length; i += batchSize) {
-    if (Date.now() < searchRateLimitedUntil) break;
-    const batch = missingIds.slice(i, i + batchSize);
-    const idsParam = batch.map((b) => encodeURIComponent(b.id)).join(",");
-    try {
-      const res = await Spicetify.CosmosAsync.get(
-        `https://api.spotify.com/v1/albums?ids=${idsParam}`
-      );
-      if (res?.error?.status === 429) {
-        noteSearchRateLimit();
-        break;
-      }
-      const albums: any[] = Array.isArray(res?.albums) ? res.albums : [];
-      for (let j = 0; j < batch.length; j++) {
-        const album = albums[j];
-        const year = extractYear(album?.release_date ?? album?.date ?? album?.year);
-        albumYearMemoryCache.set(batch[j].uri, year);
-        if (year) result[batch[j].uri] = year;
-      }
-    } catch (err) {
-      if (isRateLimitError(err)) {
-        noteSearchRateLimit();
-        break;
-      }
-      break;
+  let cacheDirty = false;
+  const recordAlbumYear = (uri: string, rawDate: unknown) => {
+    const year = extractYear(rawDate);
+    if (!uri.startsWith("spotify:album:") || !year) return;
+    if (albumYearMemoryCache.get(uri) !== year) {
+      albumYearMemoryCache.set(uri, year);
+      cacheDirty = true;
     }
+    if (needed.has(uri)) {
+      result[uri] = year;
+      needed.delete(uri);
+    }
+  };
+
+  // Strategy 1: User's saved albums via /v1/me/albums (50 albums per call, CosmosAsync -> token fetch)
+  if (!fetchedMeAlbumsThisSession) {
+    fetchedMeAlbumsThisSession = true;
+    let cosmosSucceeded = false;
+    let offset = 0;
+    const limit = 50;
+
+    while (offset < 500 && needed.size > 0 && Date.now() >= searchRateLimitedUntil) {
+      try {
+        const res = await Spicetify.CosmosAsync.get(
+          `https://api.spotify.com/v1/me/albums?limit=${limit}&offset=${offset}`
+        );
+        if (res?.error?.status === 429) {
+          noteSearchRateLimit();
+          break;
+        }
+        const items: any[] = Array.isArray(res?.items) ? res.items : [];
+        if (items.length === 0) break;
+        cosmosSucceeded = true;
+        for (const entry of items) {
+          const album = entry?.album ?? entry;
+          if (album?.uri) {
+            recordAlbumYear(String(album.uri), album.release_date ?? album.date ?? album.year);
+          }
+        }
+        if (items.length < limit || !res?.next) break;
+        offset += limit;
+      } catch (err) {
+        if (isRateLimitError(err)) {
+          noteSearchRateLimit();
+        }
+        break;
+      }
+    }
+
+    if (!cosmosSucceeded && needed.size > 0 && Date.now() >= searchRateLimitedUntil) {
+      try {
+        const token = await getSpotifyAccessToken();
+        if (token) {
+          let tokenOffset = 0;
+          while (tokenOffset < 500 && needed.size > 0 && Date.now() >= searchRateLimitedUntil) {
+            const resp = await fetch(
+              `https://api.spotify.com/v1/me/albums?limit=${limit}&offset=${tokenOffset}`,
+              { headers: { Authorization: `Bearer ${token}` } }
+            );
+            if (resp.status === 429) {
+              noteSearchRateLimit(resp.headers.get("Retry-After"));
+              break;
+            }
+            if (!resp.ok) break;
+            const data = await resp.json();
+            const items: any[] = Array.isArray(data?.items) ? data.items : [];
+            if (items.length === 0) break;
+            for (const entry of items) {
+              const album = entry?.album ?? entry;
+              if (album?.uri) {
+                recordAlbumYear(String(album.uri), album.release_date ?? album.date ?? album.year);
+              }
+            }
+            if (items.length < limit || !data?.next) break;
+            tokenOffset += limit;
+          }
+        }
+      } catch {
+        // Fall through to GraphQL fallback
+      }
+    }
+  }
+
+  // Strategy 2: Spotify internal GraphQL getAlbum for any remaining missing album URIs (throttled)
+  if (needed.size > 0 && Date.now() >= searchRateLimitedUntil) {
+    const getAlbumDef =
+      Spicetify.GraphQL?.Definitions?.getAlbum ??
+      Spicetify.GraphQL?.Definitions?.getAlbumMetadata;
+    if (getAlbumDef) {
+      const remaining = Array.from(needed);
+      const concurrency = 3;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < remaining.length && Date.now() >= searchRateLimitedUntil) {
+          const uri = remaining[cursor++];
+          try {
+            const res = await runGraphQLQuery(getAlbumDef, {
+              uri,
+              locale: "",
+              offset: 0,
+              limit: 1,
+            });
+            const albumNode = res?.data?.albumUnion ?? res?.data?.album ?? res?.albumUnion ?? res;
+            const year = extractYear(
+              albumNode?.date?.isoString ??
+                albumNode?.date?.year ??
+                albumNode?.date ??
+                albumNode?.releaseDate ??
+                albumNode?.release_date
+            );
+            if (year) {
+              recordAlbumYear(uri, year);
+            } else {
+              albumYearMemoryCache.set(uri, "");
+            }
+          } catch (err) {
+            if (isRateLimitError(err)) {
+              noteSearchRateLimit();
+              break;
+            }
+            albumYearMemoryCache.set(uri, "");
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, remaining.length) }, () => worker())
+      );
+    }
+  }
+
+  if (cacheDirty) {
+    saveAlbumYearStorage();
   }
 
   return result;
