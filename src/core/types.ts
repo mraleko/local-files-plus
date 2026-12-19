@@ -37,6 +37,8 @@ export interface LocalFilesPlusSettings {
   enableNativePlaylistEnhancements: boolean;
   /** Default sort order in the Apple Music-style Albums grid */
   defaultSort: LibrarySortOption;
+  /** Default category filter pill in the full-page Library view */
+  defaultFilter?: LibraryFilterOption;
   /** Hide small cover thumbnails in custom album tracklists (like native Spotify albums) */
   compactAlbumTracklist: boolean;
 }

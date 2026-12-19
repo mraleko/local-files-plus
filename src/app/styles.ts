@@ -96,10 +96,58 @@ const APP_CSS = `
 
 .lfp-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 12px 16px;
   margin-bottom: 24px;
+}
+
+.lfp-filter-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lfp-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--spice-text, #ffffff);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.lfp-filter-pill:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.lfp-filter-pill.active {
+  background: var(--spice-text, #ffffff);
+  color: #000000;
+  font-weight: 600;
+}
+
+.lfp-filter-pill.active:hover {
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.lfp-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
 }
 
 .lfp-search-wrap {

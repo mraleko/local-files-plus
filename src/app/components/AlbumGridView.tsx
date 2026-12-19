@@ -9,7 +9,11 @@ import {
   type PlaylistSummary,
 } from "../../core/spotifyApi";
 import { store } from "../../core/storage";
-import type { LibrarySortOption, UnifiedLibraryItem } from "../../core/types";
+import type {
+  LibraryFilterOption,
+  LibrarySortOption,
+  UnifiedLibraryItem,
+} from "../../core/types";
 import { ExactArtistLinks } from "./ExactArtistText";
 
 const React = Spicetify.React;
@@ -21,6 +25,13 @@ const SORT_OPTIONS: Array<{ value: LibrarySortOption; label: string }> = [
   { value: "recent", label: "Recently added" },
   { value: "title", label: "Alphabetical" },
   { value: "artist", label: "Creator" },
+];
+
+const FILTER_OPTIONS: Array<{ value: LibraryFilterOption; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "albums", label: "Albums" },
+  { value: "playlists", label: "Playlists" },
+  { value: "artists", label: "Artists" },
 ];
 
 function PlayIcon({ size = 18 }: { size?: number }) {
@@ -124,6 +135,29 @@ function normalizeSortSetting(value: LibrarySortOption | string | undefined): Li
   return "recents";
 }
 
+function normalizeFilterSetting(
+  value: LibraryFilterOption | string | undefined
+): LibraryFilterOption {
+  if (value === "all" || value === "albums" || value === "playlists" || value === "artists") {
+    return value;
+  }
+  return "all";
+}
+
+function matchesLibraryFilter(item: UnifiedLibraryItem, filter: LibraryFilterOption): boolean {
+  if (filter === "all") return true;
+  if (filter === "albums") return item.kind === "album";
+  if (filter === "playlists") {
+    return (
+      item.kind === "playlist" ||
+      item.kind === "local-files" ||
+      item.kind === "liked-songs"
+    );
+  }
+  if (filter === "artists") return item.kind === "artist";
+  return true;
+}
+
 export function AlbumGridView() {
   const [state, setState] = React.useState(() => store.getState());
   const [rawLibrary, setRawLibrary] = React.useState<UnifiedLibraryItem[]>([]);
@@ -131,6 +165,9 @@ export function AlbumGridView() {
   const [loading, setLoading] = React.useState(true);
   const [sortBy, setSortBy] = React.useState<LibrarySortOption>(() =>
     normalizeSortSetting(store.getState().settings.defaultSort)
+  );
+  const [filterBy, setFilterBy] = React.useState<LibraryFilterOption>(() =>
+    normalizeFilterSetting(store.getState().settings.defaultFilter)
   );
   const [sortMenuOpen, setSortMenuOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -319,13 +356,14 @@ export function AlbumGridView() {
 
   const visibleItems = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = q
-      ? libraryItems.filter(
-          (item) =>
-            item.name.toLowerCase().includes(q) ||
-            item.creatorName.toLowerCase().includes(q)
-        )
-      : libraryItems;
+    const filtered = libraryItems.filter((item) => {
+      if (!matchesLibraryFilter(item, filterBy)) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.creatorName.toLowerCase().includes(q)
+      );
+    });
 
     // For Creator sort, respect custom album artists (while keeping pinned items first like Spotify's sidebar)
     if (sortBy === "artist") {
@@ -341,12 +379,19 @@ export function AlbumGridView() {
 
     // Recents, Recently added, and Alphabetical use Spotify's exact sidebar LibraryAPI order
     return [...filtered].sort((a, b) => a.sidebarIndex - b.sidebarIndex);
-  }, [libraryItems, searchQuery, sortBy]);
+  }, [libraryItems, filterBy, searchQuery, sortBy]);
 
   const handleSortChange = (nextSort: LibrarySortOption) => {
     setSortBy(nextSort);
     setSortMenuOpen(false);
     store.updateSettings({ defaultSort: nextSort });
+  };
+
+  const handleFilterChange = (clicked: LibraryFilterOption) => {
+    const nextFilter: LibraryFilterOption =
+      clicked !== "all" && clicked === filterBy ? "all" : clicked;
+    setFilterBy(nextFilter);
+    store.updateSettings({ defaultFilter: nextFilter });
   };
 
   const handleOpenItem = (item: UnifiedLibraryItem) => {
@@ -435,52 +480,72 @@ export function AlbumGridView() {
   return (
     <div className="lfp-root">
       <div className="lfp-toolbar">
-        <div className="lfp-search-wrap">
-          <span className="lfp-search-icon">
-            <SearchIcon />
-          </span>
-          <input
-            type="text"
-            className="lfp-search-input"
-            placeholder="Search in Your Library"
-            value={searchQuery}
-            onChange={(e: any) => setSearchQuery(e.target.value)}
-          />
+        <div className="lfp-filter-pills" role="tablist" aria-label="Filter your library">
+          {FILTER_OPTIONS.map((opt) => {
+            const isActive = opt.value === filterBy;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`lfp-filter-pill ${isActive ? "active" : ""}`}
+                onClick={() => handleFilterChange(opt.value)}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="lfp-sort-menu-wrap" ref={sortMenuRef}>
-          <button
-            type="button"
-            className="lfp-sort-trigger"
-            aria-expanded={sortMenuOpen}
-            aria-haspopup="menu"
-            onClick={() => setSortMenuOpen((open) => !open)}
-          >
-            <span>{currentSortLabel}</span>
-            <SortListIcon />
-          </button>
+        <div className="lfp-toolbar-right">
+          <div className="lfp-search-wrap">
+            <span className="lfp-search-icon">
+              <SearchIcon />
+            </span>
+            <input
+              type="text"
+              className="lfp-search-input"
+              placeholder="Search in Your Library"
+              value={searchQuery}
+              onChange={(e: any) => setSearchQuery(e.target.value)}
+            />
+          </div>
 
-          {sortMenuOpen && (
-            <div className="lfp-sort-popover" role="menu">
-              <div className="lfp-sort-popover-heading">Sort by</div>
-              {SORT_OPTIONS.map((opt) => {
-                const isActive = opt.value === sortBy;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isActive}
-                    className={`lfp-sort-option ${isActive ? "active" : ""}`}
-                    onClick={() => handleSortChange(opt.value)}
-                  >
-                    <span>{opt.label}</span>
-                    {isActive && <CheckIcon />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <div className="lfp-sort-menu-wrap" ref={sortMenuRef}>
+            <button
+              type="button"
+              className="lfp-sort-trigger"
+              aria-expanded={sortMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setSortMenuOpen((open) => !open)}
+            >
+              <span>{currentSortLabel}</span>
+              <SortListIcon />
+            </button>
+
+            {sortMenuOpen && (
+              <div className="lfp-sort-popover" role="menu">
+                <div className="lfp-sort-popover-heading">Sort by</div>
+                {SORT_OPTIONS.map((opt) => {
+                  const isActive = opt.value === sortBy;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      className={`lfp-sort-option ${isActive ? "active" : ""}`}
+                      onClick={() => handleSortChange(opt.value)}
+                    >
+                      <span>{opt.label}</span>
+                      {isActive && <CheckIcon />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -490,8 +555,20 @@ export function AlbumGridView() {
         </div>
       ) : visibleItems.length === 0 ? (
         <div className="lfp-empty-state">
-          <h3>No matches found</h3>
-          <p>Try a different search term.</p>
+          <h3>
+            {searchQuery.trim()
+              ? "No matches found"
+              : filterBy === "all"
+              ? "Your library is empty"
+              : `No ${filterBy} in your library`}
+          </h3>
+          <p>
+            {searchQuery.trim()
+              ? "Try a different search term."
+              : filterBy === "albums"
+              ? "Save albums on Spotify or right-click any playlist and select Mark as album."
+              : "Items you save or follow will show up here."}
+          </p>
         </div>
       ) : (
         <div className="lfp-album-grid">

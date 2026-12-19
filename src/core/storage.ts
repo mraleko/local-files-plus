@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: LocalFilesPlusSettings = {
   enableLocalLinks: true,
   enableNativePlaylistEnhancements: true,
   defaultSort: "recents",
+  defaultFilter: "all",
   compactAlbumTracklist: true,
 };
 
