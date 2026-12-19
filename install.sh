@@ -47,7 +47,19 @@ spicetify config custom_apps "${APP_NAME}"
 
 if ! spicetify apply; then
   echo "[Local Files +] Creating initial Spicetify backup and applying..."
-  spicetify backup apply
+  if ! spicetify backup apply; then
+    echo ""
+    echo "[Local Files +] Spicetify could not patch Spotify."
+    if [ "$(uname -s)" = "Linux" ]; then
+      echo "On Linux, Spicetify needs write permissions to Spotify (Snap isn't supported):"
+      echo "  sudo chmod a+wr /usr/share/spotify"
+      echo "  sudo chmod a+wr /usr/share/spotify/Apps -R"
+      echo "Then re-run this installer."
+    else
+      echo "Make sure desktop Spotify (from https://www.spotify.com/download/) is installed and signed in once, then re-run this installer."
+    fi
+    exit 1
+  fi
 fi
 
 echo ""
