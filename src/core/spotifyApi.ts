@@ -1163,20 +1163,15 @@ function getGraphQLSearchAttempts(
 
   const orderedKeys: string[] = [
     preferKey,
-    "searchModalResults",
-    "searchSuggestions",
     "searchDesktop",
+    "searchModalResults",
   ];
 
-  // Append any additional search* definitions exposed by newer client builds
-  for (const key of Object.keys(defs)) {
-    if (/^search/i.test(key) && !orderedKeys.includes(key)) {
-      orderedKeys.push(key);
-    }
-  }
-
   const attempts: GraphQLSearchAttempt[] = [];
+  const seenKeys = new Set<string>();
   for (const key of orderedKeys) {
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
     const def = defs[key];
     if (!def) continue;
     const isSuggestions = key.toLowerCase().includes("suggestion");
@@ -1190,6 +1185,20 @@ function getGraphQLSearchAttempts(
   return attempts;
 }
 
+let searchRateLimitedUntil = 0;
+
+function isRateLimitError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as Record<string, any>;
+  return e.status === 429 || e.code === 429 || /\b429\b|rate.?limit/i.test(String(e.message ?? ""));
+}
+
+function noteSearchRateLimit(retryAfterHeader?: string | null): void {
+  const retrySec = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : NaN;
+  const delayMs = Number.isFinite(retrySec) && retrySec > 0 ? retrySec * 1000 : 30_000;
+  searchRateLimitedUntil = Math.max(searchRateLimitedUntil, Date.now() + Math.min(delayMs, 120_000));
+}
+
 async function runGraphQLQuery(
   def: any,
   variables: Record<string, any>
@@ -1200,18 +1209,16 @@ async function runGraphQLQuery(
 }
 
 /**
- * Searches Spotify artists via:
- * 1. Spotify's internal GraphQL search queries (`searchArtists`, `searchModalResults`, `searchSuggestions`, `searchDesktop`)
- * 2. Spicetify.CosmosAsync Web API GET
- * 3. Direct Web API fetch with the client's live OAuth token
- *
- * Stops immediately as soon as an exact match is found.
+ * Searches Spotify artists via Spotify's internal GraphQL search first, falling back to
+ * CosmosAsync / Web API only if GraphQL is unavailable or errors. Stops after the first
+ * successful backend response (and backs off cleanly on HTTP 429) to avoid extra traffic.
  */
 export async function searchArtistCandidates(
   query: string
 ): Promise<SearchResult<ArtistCandidate>> {
   const trimmed = query.trim();
   if (!trimmed) return { ok: true, candidates: [] };
+  if (Date.now() < searchRateLimitedUntil) return { ok: false, candidates: [] };
 
   const allCandidates: ArtistCandidate[] = [];
   const byUri = new Map<string, ArtistCandidate>();
@@ -1233,7 +1240,7 @@ export async function searchArtistCandidates(
     return Boolean(findExactArtistMatch(trimmed, allCandidates));
   };
 
-  // Strategy 1: Internal Spotify GraphQL search (works reliably on Spotify 1.2.x & 1.3.x without Web API 401/403)
+  // Strategy 1: Internal Spotify GraphQL search (stops after the first clean response)
   for (const attempt of getGraphQLSearchAttempts(trimmed, "searchArtists")) {
     try {
       const res = await runGraphQLQuery(attempt.def, attempt.variables);
@@ -1241,11 +1248,14 @@ export async function searchArtistCandidates(
         anySucceeded = true;
         const found: ArtistCandidate[] = [];
         extractGraphQLArtists(res.data, found, new Map());
-        if (mergeAndCheckExact(found)) {
-          return { ok: true, candidates: allCandidates };
-        }
+        mergeAndCheckExact(found);
+        return { ok: true, candidates: allCandidates };
       }
     } catch (err) {
+      if (isRateLimitError(err)) {
+        noteSearchRateLimit();
+        return { ok: false, candidates: [] };
+      }
       console.debug(`[Local Files +] GraphQL ${attempt.key} artist search failed:`, err);
     }
   }
@@ -1253,9 +1263,13 @@ export async function searchArtistCandidates(
   const encoded = encodeURIComponent(trimmed);
   const url = `https://api.spotify.com/v1/search?q=${encoded}&type=artist&limit=10`;
 
-  // Strategy 2: CosmosAsync internal Web API search
+  // Strategy 2: CosmosAsync internal Web API search (only if GraphQL failed/unavailable)
   try {
     const res = await Spicetify.CosmosAsync.get(url);
+    if (res?.error?.status === 429) {
+      noteSearchRateLimit();
+      return { ok: false, candidates: [] };
+    }
     if (res && !res.error && res.artists) {
       anySucceeded = true;
       const items: any[] = res.artists.items ?? [];
@@ -1267,21 +1281,28 @@ export async function searchArtistCandidates(
             ? { name: String(a.name), uri: String(a.uri), imageUrl }
             : { name: String(a.name), uri: String(a.uri) };
         });
-      if (mergeAndCheckExact(found)) {
-        return { ok: true, candidates: allCandidates };
-      }
+      mergeAndCheckExact(found);
+      return { ok: true, candidates: allCandidates };
     }
   } catch (err) {
+    if (isRateLimitError(err)) {
+      noteSearchRateLimit();
+      return { ok: false, candidates: [] };
+    }
     console.debug("[Local Files +] CosmosAsync artist search failed:", err);
   }
 
-  // Strategy 3: Direct fetch with desktop client's live OAuth token
+  // Strategy 3: Direct fetch with desktop client's live OAuth token (only if above failed)
   try {
     const token = await getSpotifyAccessToken();
     if (token) {
       const resp = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (resp.status === 429) {
+        noteSearchRateLimit(resp.headers.get("Retry-After"));
+        return { ok: false, candidates: [] };
+      }
       if (resp.ok) {
         const res = await resp.json();
         anySucceeded = true;
@@ -1932,6 +1953,7 @@ export async function searchAlbumCandidates(
 ): Promise<SearchResult<AlbumCandidate>> {
   const trimmedAlbum = albumQuery.trim();
   if (!trimmedAlbum) return { ok: true, candidates: [] };
+  if (Date.now() < searchRateLimitedUntil) return { ok: false, candidates: [] };
 
   const combinedQuery = artistHint?.trim()
     ? `${trimmedAlbum} ${artistHint.trim()}`
@@ -1951,7 +1973,7 @@ export async function searchAlbumCandidates(
     return Boolean(findExactAlbumMatch(trimmedAlbum, allCandidates, artistHint));
   };
 
-  // Strategy 1: Internal Spotify GraphQL search
+  // Strategy 1: Internal Spotify GraphQL search (stops after the first clean response)
   for (const attempt of getGraphQLSearchAttempts(combinedQuery, "searchAlbums")) {
     try {
       const res = await runGraphQLQuery(attempt.def, attempt.variables);
@@ -1959,11 +1981,14 @@ export async function searchAlbumCandidates(
         anySucceeded = true;
         const found: AlbumCandidate[] = [];
         extractGraphQLAlbums(res.data, found, new Set());
-        if (mergeAndCheckExact(found)) {
-          return { ok: true, candidates: allCandidates };
-        }
+        mergeAndCheckExact(found);
+        return { ok: true, candidates: allCandidates };
       }
     } catch (err) {
+      if (isRateLimitError(err)) {
+        noteSearchRateLimit();
+        return { ok: false, candidates: [] };
+      }
       console.debug(`[Local Files +] GraphQL ${attempt.key} album search failed:`, err);
     }
   }
@@ -1971,9 +1996,13 @@ export async function searchAlbumCandidates(
   const encoded = encodeURIComponent(combinedQuery);
   const url = `https://api.spotify.com/v1/search?q=${encoded}&type=album&limit=10`;
 
-  // Strategy 2: CosmosAsync Web API search
+  // Strategy 2: CosmosAsync Web API search (only if GraphQL failed/unavailable)
   try {
     const res = await Spicetify.CosmosAsync.get(url);
+    if (res?.error?.status === 429) {
+      noteSearchRateLimit();
+      return { ok: false, candidates: [] };
+    }
     if (res && !res.error && res.albums) {
       anySucceeded = true;
       const items: any[] = res.albums.items ?? [];
@@ -1986,21 +2015,28 @@ export async function searchAlbumCandidates(
             ? al.artists.map((a: any) => String(a?.name ?? "")).filter(Boolean)
             : [],
         }));
-      if (mergeAndCheckExact(found)) {
-        return { ok: true, candidates: allCandidates };
-      }
+      mergeAndCheckExact(found);
+      return { ok: true, candidates: allCandidates };
     }
   } catch (err) {
+    if (isRateLimitError(err)) {
+      noteSearchRateLimit();
+      return { ok: false, candidates: [] };
+    }
     console.debug("[Local Files +] CosmosAsync album search failed:", err);
   }
 
-  // Strategy 3: Direct fetch with desktop client's live OAuth token
+  // Strategy 3: Direct fetch with desktop client's live OAuth token (only if above failed)
   try {
     const token = await getSpotifyAccessToken();
     if (token) {
       const resp = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (resp.status === 429) {
+        noteSearchRateLimit(resp.headers.get("Retry-After"));
+        return { ok: false, candidates: [] };
+      }
       if (resp.ok) {
         const res = await resp.json();
         anySucceeded = true;
