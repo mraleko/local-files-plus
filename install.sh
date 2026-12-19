@@ -5,13 +5,32 @@ REPO="mraleko/local-files-plus"
 APP_NAME="local-files-plus"
 BASE_URL="https://github.com/${REPO}/releases/latest/download"
 
+# Pick up Spicetify immediately even if it was just installed in the same Terminal window
+if [ -d "${HOME}/.spicetify" ]; then
+  PATH="${HOME}/.spicetify:${PATH}"
+  export PATH
+fi
+
 if ! command -v spicetify >/dev/null 2>&1; then
-  echo "[Local Files +] Error: spicetify CLI not found. Install Spicetify first: https://spicetify.app/docs/getting-started" >&2
+  echo ""
+  echo "[Local Files +] Spicetify isn't installed yet."
+  echo "Run Step 1 first to install Spicetify:"
+  echo "  curl -fsSL https://raw.githubusercontent.com/spicetify/cli/main/install.sh | sh"
+  echo ""
+  echo "Then re-run this installer."
   exit 1
 fi
 
-CONFIG_DIR="$(spicetify -c 2>/dev/null | xargs -r dirname 2>/dev/null || true)"
-if [ -z "${CONFIG_DIR}" ] || [ ! -d "${CONFIG_DIR}" ]; then
+# Ensure Spicetify has generated its initial config directory
+CONFIG_FILE="$(spicetify -c 2>/dev/null || true)"
+if [ -z "${CONFIG_FILE}" ] || [ ! -f "${CONFIG_FILE}" ]; then
+  spicetify >/dev/null 2>&1 || true
+  CONFIG_FILE="$(spicetify -c 2>/dev/null || true)"
+fi
+
+if [ -n "${CONFIG_FILE}" ]; then
+  CONFIG_DIR="$(dirname "${CONFIG_FILE}")"
+else
   CONFIG_DIR="${SPICETIFY_CONFIG:-${HOME}/.config/spicetify}"
 fi
 
@@ -25,6 +44,11 @@ done
 
 echo "[Local Files +] Enabling custom app in Spicetify..."
 spicetify config custom_apps "${APP_NAME}"
-spicetify apply
 
-echo "[Local Files +] Installed successfully!"
+if ! spicetify apply; then
+  echo "[Local Files +] Creating initial Spicetify backup and applying..."
+  spicetify backup apply
+fi
+
+echo ""
+echo "[Local Files +] Installed! Spotify will reopen with the Library button in the top bar."

@@ -5,7 +5,7 @@
 **Make local files feel truly native in Spotify.**  
 Turn playlists into real albums, browse an Apple Music–style library, link local songs to real artists, and keep your custom covers everywhere.
 
-[![Latest Release](https://img.shields.io/github/v/release/mraleko/local-files-plus?style=for-the-badge&color=1DB954&label=Version)](https://github.com/mraleko/local-files-plus/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/mraleko/local-files-plus?style=for-the-badge&color=1DB954&label=Version)](#install)
 [![Platforms](https://img.shields.io/badge/Works%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-222222?style=for-the-badge)](#install)
 [![License](https://img.shields.io/github/license/mraleko/local-files-plus?style=for-the-badge&color=444444)](LICENSE)
 
@@ -52,35 +52,56 @@ Local songs automatically connect to their real Spotify artist (and album) whene
 
 ## Install
 
-### Before You Start
-You only need two things installed:
-1. **[Spotify Desktop](https://www.spotify.com/download/)** (the regular app — not the Microsoft Store version)
-2. **[Spicetify](https://spicetify.app/docs/getting-started)** (the free tool that lets Spotify run themes and add-ons)
+> **Note:** You do **not** need to download any `.zip` files from GitHub — just paste the two commands below and everything installs automatically.
 
-No developer account, no API keys, and no extra setup required.
+Make sure you have the regular **[Spotify Desktop app](https://www.spotify.com/download/)** installed *(on Windows, use the download from spotify.com — not the Microsoft Store version)* and have logged into Spotify at least once.
 
 ---
 
 ### macOS & Linux
-Open **Terminal**, paste this line, and press **Enter**:
 
+Open the **Terminal** app *(on Mac: press `⌘ Space`, type `Terminal`, press Enter)*:
+
+**Step 1 — Install Spicetify** *(skip if you already have Spicetify)*
+```bash
+curl -fsSL https://raw.githubusercontent.com/spicetify/cli/main/install.sh | sh
+```
+*(If it asks about Spicetify Marketplace, press Enter or `y`/`n` — either works.)*
+
+**Step 2 — Install Local Files +** *(paste into the same window)*
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mraleko/local-files-plus/main/install.sh | sh
 ```
 
-### Windows
-Open **PowerShell**, paste this line, and press **Enter**:
+---
 
+### Windows
+
+Open **PowerShell** *(open the Start Menu, type `PowerShell`, click Windows PowerShell)*:
+
+**Step 1 — Install Spicetify** *(skip if you already have Spicetify)*
+```powershell
+iwr -useb https://raw.githubusercontent.com/spicetify/cli/main/install.ps1 | iex
+```
+*(If it asks about Spicetify Marketplace, press Enter or `y`/`n` — either works.)*
+
+**Step 2 — Install Local Files +** *(paste into the same window)*
 ```powershell
 iwr -useb https://raw.githubusercontent.com/mraleko/local-files-plus/main/install.ps1 | iex
 ```
 
-Spotify will automatically restart with the **Library** grid button in the top bar.
+---
+
+Spotify will close and reopen automatically with the new **Library** grid button in the top bar.
 
 <details>
-<summary><strong>Updating or Uninstalling</strong></summary>
+<summary><strong>Updating, Spotify Updates, or Uninstalling</strong></summary>
 
-- **To update:** Just run the exact same install command above — it downloads the latest release and restarts Spotify.
+- **To update Local Files +:** Run **Step 2** again — it grabs the latest version and restarts Spotify.
+- **If Spotify updates and resets your add-ons:** Open Terminal / PowerShell and run:
+  ```bash
+  spicetify backup apply
+  ```
 - **To uninstall:** Run this in Terminal or PowerShell:
   ```bash
   spicetify config custom_apps local-files-plus-
