@@ -192,6 +192,10 @@ declare namespace Spicetify {
     RootlistAPI?: {
       getContents?: (options?: Record<string, any>) => Promise<any>;
       createPlaylist?: (name: string, options?: Record<string, any>) => Promise<any>;
+      getEvents?: () => {
+        addListener?: (event: string, cb: (...args: any[]) => void) => void;
+        removeListener?: (event: string, cb: (...args: any[]) => void) => void;
+      };
     };
     PlaylistAPI?: {
       getContents?: (uri: string, options?: Record<string, any>) => Promise<any>;

@@ -1,6 +1,7 @@
 export type LibrarySortOption = "recents" | "recent" | "title" | "artist" | "year";
 export type LibraryFilterOption = "all" | "albums" | "playlists" | "artists";
 export type CustomReleaseType = "Album" | "EP" | "Single" | "Mixtape";
+export type AlbumReleaseType = CustomReleaseType | "Compilation";
 export type LibraryItemKind =
   | "album"
   | "playlist"
@@ -90,6 +91,7 @@ export interface UnifiedAlbumCard {
   artistUri?: string | null;
   imageUrl: string | null;
   releaseYear: string;
+  releaseType?: AlbumReleaseType;
   addedAt: number;
   trackCount: number;
   isCustomAlbum: boolean;
@@ -108,7 +110,7 @@ export interface UnifiedLibraryItem {
   creatorUri?: string | null;
   imageUrl: string | null;
   releaseYear: string;
-  releaseType?: CustomReleaseType;
+  releaseType?: AlbumReleaseType;
   pinned: boolean;
   addedAt: number;
   lastPlayedAt: number;

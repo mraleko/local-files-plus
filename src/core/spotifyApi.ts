@@ -9,6 +9,7 @@ import {
   type ArtistCandidate,
 } from "./matching";
 import type {
+  AlbumReleaseType,
   ArtistNpvConcert,
   ArtistNpvMerch,
   ArtistNpvProfile,
@@ -189,6 +190,102 @@ function extractYear(dateStr: unknown): string {
   return "";
 }
 
+export function normalizeAlbumReleaseType(raw: unknown): AlbumReleaseType | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return undefined;
+  if (cleaned === "ep" || cleaned === "extended_play" || cleaned === "extended play") {
+    return "EP";
+  }
+  if (cleaned === "single") return "Single";
+  if (cleaned === "album") return "Album";
+  if (cleaned === "compilation") return "Compilation";
+  if (cleaned === "mixtape") return "Mixtape";
+  return undefined;
+}
+
+function extractAlbumReleaseType(item: any, allowGenericType = false): AlbumReleaseType | undefined {
+  if (!item || typeof item !== "object") return undefined;
+  const candidates = [
+    item.albumType,
+    item.album_type,
+    item.subType,
+    item.subtype,
+    item.releaseType,
+    item.release_type,
+    item.metadata?.albumType,
+    item.metadata?.album_type,
+    item.album?.albumType,
+    item.album?.album_type,
+    allowGenericType ? item.type : undefined,
+  ];
+  for (const cand of candidates) {
+    const normalized = normalizeAlbumReleaseType(cand);
+    if (normalized) return normalized;
+  }
+  return undefined;
+}
+
+/**
+ * Reads official album release labels ("EP", "Single", "Album", "Compilation") directly from
+ * Spotify's native left sidebar DOM when mounted — instant, zero network traffic, and 100%
+ * consistent with what Spotify itself displays in Your Library.
+ */
+export function scrapeSidebarAlbumReleaseTypes(): Record<string, AlbumReleaseType> {
+  const result: Record<string, AlbumReleaseType> = {};
+  if (typeof document === "undefined") return result;
+
+  const sidebar = document.querySelector<HTMLElement>(
+    '#Desktop_LeftSidebar_Id, [aria-label="Your Library"], nav'
+  );
+  if (!sidebar) return result;
+
+  const rows = sidebar.querySelectorAll<HTMLElement>('[role="listitem"], [role="row"], li');
+  for (const row of rows) {
+    const uriHolder = row.querySelector<HTMLElement>(
+      '[id*="spotify:album:"], [aria-labelledby*="spotify:album:"]'
+    );
+    const attrSource =
+      uriHolder?.id ||
+      uriHolder?.getAttribute("aria-labelledby") ||
+      row.getAttribute("aria-labelledby") ||
+      "";
+    const idMatch = attrSource.match(/spotify:album:([a-zA-Z0-9]+)/);
+    if (!idMatch) continue;
+    const uri = `spotify:album:${idMatch[1]}`;
+
+    const subtitleEl = row.querySelector<HTMLElement>(
+      `[id^="listrow-subtitle-spotify:album:${idMatch[1]}"], [id*="listrow-subtitle"]`
+    );
+    const subtitleText = (subtitleEl?.textContent ?? "").trim();
+    const match = subtitleText.match(/^(Album|EP|Single|Compilation)\s*[•·]/i);
+    if (match) {
+      const normalized = normalizeAlbumReleaseType(match[1]);
+      if (normalized) {
+        result[uri] = normalized;
+        continue;
+      }
+    }
+
+    // Fallback: inspect short text nodes inside the row
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const text = (node.nodeValue ?? "").trim();
+      const m = text.match(/^(Album|EP|Single|Compilation)\s*[•·]/i);
+      if (m) {
+        const normalized = normalizeAlbumReleaseType(m[1]);
+        if (normalized) {
+          result[uri] = normalized;
+          break;
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
 function toTimestamp(val: unknown): number {
   if (!val) return 0;
   if (typeof val === "number") return Number.isFinite(val) ? val : 0;
@@ -274,6 +371,7 @@ function mapRawSidebarItem(item: any, index: number): UnifiedLibraryItem | null 
     releaseYear: extractYear(
       item.date ?? item.releaseDate ?? item.release_date ?? item.year ?? item.album?.release_date
     ),
+    releaseType: kind === "album" ? extractAlbumReleaseType(item, false) : undefined,
     pinned: Boolean(item.pinned),
     addedAt: toTimestamp(item.addedAt),
     lastPlayedAt: toTimestamp(item.lastPlayedAt),
@@ -381,6 +479,7 @@ export async function fetchSidebarLibrary(
       creatorUri: al.artistUri ?? null,
       imageUrl: al.imageUrl,
       releaseYear: al.releaseYear,
+      releaseType: al.releaseType,
       pinned: false,
       addedAt: al.addedAt,
       lastPlayedAt: 0,
@@ -422,8 +521,9 @@ export async function fetchSavedAlbums(): Promise<UnifiedAlbumCard[]> {
             artistUri: artists[0]?.uri ?? null,
             imageUrl: pickImageUrl(item.images ?? item.coverArt),
             releaseYear: extractYear(
-      item.date ?? item.releaseDate ?? item.release_date ?? item.year ?? item.album?.release_date
-    ),
+              item.date ?? item.releaseDate ?? item.release_date ?? item.year ?? item.album?.release_date
+            ),
+            releaseType: extractAlbumReleaseType(item, false),
             addedAt: item.addedAt ? new Date(item.addedAt).getTime() : 0,
             trackCount: item.totalTracks ?? item.tracks?.total ?? 0,
             isCustomAlbum: false,
@@ -462,6 +562,10 @@ export async function fetchSavedAlbums(): Promise<UnifiedAlbumCard[]> {
           artistUri: artists[0]?.uri ?? null,
           imageUrl: pickImageUrl(album.images),
           releaseYear: extractYear(album.release_date),
+          releaseType: normalizeWebApiAlbumType(
+            album.album_type,
+            album.total_tracks ?? album.tracks?.total
+          ),
           addedAt: entry?.added_at ? new Date(entry.added_at).getTime() : 0,
           trackCount: album.total_tracks ?? album.tracks?.total ?? 0,
           isCustomAlbum: false,
@@ -478,22 +582,84 @@ export async function fetchSavedAlbums(): Promise<UnifiedAlbumCard[]> {
   return collected;
 }
 
-const ALBUM_YEARS_STORAGE_KEY = "local-files-plus:v1:album-years";
-const albumYearMemoryCache = new Map<string, string>();
-let albumYearCacheLoaded = false;
+export interface OfficialAlbumMeta {
+  releaseYear?: string;
+  releaseType?: AlbumReleaseType;
+}
+
+function normalizeWebApiAlbumType(
+  rawAlbumType: unknown,
+  totalTracks?: unknown
+): AlbumReleaseType | undefined {
+  const base = normalizeAlbumReleaseType(rawAlbumType);
+  if (!base) return undefined;
+  // Spotify Web API lumps EPs into album_type="single"; 4+ tracks on a "single" is an EP by Spotify's standard rules.
+  if (base === "Single") {
+    const count = Number(totalTracks ?? 0);
+    if (Number.isFinite(count) && count >= 4) {
+      return "EP";
+    }
+  }
+  return base;
+}
+
+const LEGACY_ALBUM_YEARS_STORAGE_KEY = "local-files-plus:v1:album-years";
+const ALBUM_META_STORAGE_KEY = "local-files-plus:v2:album-meta";
+
+interface CachedAlbumMetaEntry {
+  releaseYear?: string;
+  releaseType?: AlbumReleaseType;
+  /** True when releaseType came from an exact source (Sidebar DOM, GraphQL albumUnion.type, or LibraryAPI) */
+  exactType?: boolean;
+}
+
+const albumMetaMemoryCache = new Map<string, CachedAlbumMetaEntry>();
+const attemptedGraphQLMetaUris = new Set<string>();
+let albumMetaCacheLoaded = false;
+let fetchedCoreAlbumsThisSession = false;
 let fetchedMeAlbumsThisSession = false;
 
-function loadAlbumYearStorage(): void {
-  if (albumYearCacheLoaded) return;
-  albumYearCacheLoaded = true;
+function loadAlbumMetaStorage(): void {
+  if (albumMetaCacheLoaded) return;
+  albumMetaCacheLoaded = true;
   try {
-    const raw = globalThis.localStorage?.getItem(ALBUM_YEARS_STORAGE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, string>;
-    if (parsed && typeof parsed === "object") {
-      for (const [k, v] of Object.entries(parsed)) {
-        if (k.startsWith("spotify:album:") && typeof v === "string" && /^\d{4}$/.test(v)) {
-          albumYearMemoryCache.set(k, v);
+    const rawV2 = globalThis.localStorage?.getItem(ALBUM_META_STORAGE_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Record<
+        string,
+        { y?: string; t?: string; e?: boolean }
+      >;
+      if (parsed && typeof parsed === "object") {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (!k.startsWith("spotify:album:") || !v || typeof v !== "object") continue;
+          const entry: CachedAlbumMetaEntry = {};
+          if (typeof v.y === "string" && /^\d{4}$/.test(v.y)) {
+            entry.releaseYear = v.y;
+          }
+          const t = normalizeAlbumReleaseType(v.t);
+          if (t) {
+            entry.releaseType = t;
+            entry.exactType = Boolean(v.e);
+          }
+          if (entry.releaseYear || entry.releaseType) {
+            albumMetaMemoryCache.set(k, entry);
+          }
+        }
+      }
+    }
+
+    // One-time import of legacy v1 release years
+    const rawV1 = globalThis.localStorage?.getItem(LEGACY_ALBUM_YEARS_STORAGE_KEY);
+    if (rawV1) {
+      const parsedV1 = JSON.parse(rawV1) as Record<string, string>;
+      if (parsedV1 && typeof parsedV1 === "object") {
+        for (const [k, v] of Object.entries(parsedV1)) {
+          if (k.startsWith("spotify:album:") && typeof v === "string" && /^\d{4}$/.test(v)) {
+            const existing = albumMetaMemoryCache.get(k);
+            if (!existing?.releaseYear) {
+              albumMetaMemoryCache.set(k, { ...existing, releaseYear: v });
+            }
+          }
         }
       }
     }
@@ -502,72 +668,199 @@ function loadAlbumYearStorage(): void {
   }
 }
 
-function saveAlbumYearStorage(): void {
+function saveAlbumMetaStorage(): void {
   try {
-    const out: Record<string, string> = {};
+    const out: Record<string, { y?: string; t?: AlbumReleaseType; e?: boolean }> = {};
     let count = 0;
-    for (const [k, v] of albumYearMemoryCache.entries()) {
-      if (v && /^\d{4}$/.test(v)) {
-        out[k] = v;
+    for (const [k, v] of albumMetaMemoryCache.entries()) {
+      if (!v.releaseYear && !v.releaseType) continue;
+      const item: { y?: string; t?: AlbumReleaseType; e?: boolean } = {};
+      if (v.releaseYear && /^\d{4}$/.test(v.releaseYear)) item.y = v.releaseYear;
+      if (v.releaseType) {
+        item.t = v.releaseType;
+        if (v.exactType) item.e = true;
+      }
+      if (item.y || item.t) {
+        out[k] = item;
         count++;
         if (count >= 1500) break;
       }
     }
-    globalThis.localStorage?.setItem(ALBUM_YEARS_STORAGE_KEY, JSON.stringify(out));
+    globalThis.localStorage?.setItem(ALBUM_META_STORAGE_KEY, JSON.stringify(out));
   } catch {
     // Ignore storage write errors
   }
 }
 
-/**
- * Lazily hydrates 4-digit release years for official saved Spotify albums (spotify:album:<id>)
- * when Spotify's sidebar LibraryAPI omits release dates. Uses /v1/me/albums first (50 per page),
- * falling back to GraphQL getAlbum, and caches resolved years persistently in localStorage.
- */
-export async function fetchAlbumReleaseYears(
-  albumUris: string[]
-): Promise<Record<string, string>> {
-  loadAlbumYearStorage();
-
-  const result: Record<string, string> = {};
-  const needed = new Set<string>();
-
-  for (const uri of albumUris) {
-    if (!uri.startsWith("spotify:album:")) continue;
-    const cached = albumYearMemoryCache.get(uri);
-    if (cached !== undefined) {
-      if (cached) result[uri] = cached;
-      continue;
+function findGraphQLAlbumDefinition(): any | null {
+  const defs = Spicetify.GraphQL?.Definitions;
+  if (!defs) return null;
+  for (const key of ["getAlbum", "getAlbumMetadata", "fetchAlbum"]) {
+    if (defs[key]) return defs[key];
+  }
+  for (const key of Object.keys(defs)) {
+    if (/^(get|fetch|query)Album(Metadata)?$/i.test(key) && defs[key]) {
+      return defs[key];
     }
-    needed.add(uri);
   }
+  return null;
+}
 
-  if (needed.size === 0 || Date.now() < searchRateLimitedUntil) {
-    return result;
-  }
+/**
+ * Lazily hydrates release years and official release types ("Album" / "EP" / "Single" / "Compilation")
+ * for saved Spotify albums (`spotify:album:<id>`), caching resolved metadata persistently in localStorage.
+ */
+export async function fetchAlbumMetadata(
+  albumUris: string[],
+  options: { needYear?: boolean; needType?: boolean } = { needYear: true, needType: true }
+): Promise<Record<string, OfficialAlbumMeta>> {
+  loadAlbumMetaStorage();
+
+  const needYear = options.needYear !== false;
+  const needType = options.needType !== false;
+  const requestedSet = new Set(albumUris.filter((u) => u.startsWith("spotify:album:")));
+  const result: Record<string, OfficialAlbumMeta> = {};
 
   let cacheDirty = false;
-  const recordAlbumYear = (uri: string, rawDate: unknown) => {
-    const year = extractYear(rawDate);
-    if (!uri.startsWith("spotify:album:") || !year) return;
-    if (albumYearMemoryCache.get(uri) !== year) {
-      albumYearMemoryCache.set(uri, year);
+  const recordMeta = (
+    uri: string,
+    rawYear: unknown,
+    rawType: AlbumReleaseType | undefined,
+    exactType = false
+  ) => {
+    if (!uri.startsWith("spotify:album:")) return;
+    const year = extractYear(rawYear);
+    if (!year && !rawType) return;
+
+    const prev = albumMetaMemoryCache.get(uri) ?? {};
+    const next: CachedAlbumMetaEntry = { ...prev };
+    let changed = false;
+
+    if (year && prev.releaseYear !== year) {
+      next.releaseYear = year;
+      changed = true;
+    }
+    if (rawType && (!prev.releaseType || (exactType && (!prev.exactType || prev.releaseType !== rawType)))) {
+      next.releaseType = rawType;
+      next.exactType = exactType || prev.exactType;
+      changed = true;
+    }
+
+    if (changed) {
+      albumMetaMemoryCache.set(uri, next);
       cacheDirty = true;
     }
-    if (needed.has(uri)) {
-      result[uri] = year;
-      needed.delete(uri);
+
+    if (requestedSet.has(uri)) {
+      result[uri] = {
+        ...(next.releaseYear ? { releaseYear: next.releaseYear } : {}),
+        ...(next.releaseType ? { releaseType: next.releaseType } : {}),
+      };
     }
   };
 
-  // Strategy 1: User's saved albums via /v1/me/albums (50 albums per call, CosmosAsync -> token fetch)
+  // Strategy 0: Instant zero-network read from Spotify's native left sidebar DOM
+  const sidebarTypes = scrapeSidebarAlbumReleaseTypes();
+  for (const [uri, type] of Object.entries(sidebarTypes)) {
+    recordMeta(uri, undefined, type, true);
+  }
+
+  const isUriSatisfied = (uri: string): boolean => {
+    const entry = albumMetaMemoryCache.get(uri);
+    if (needYear && !entry?.releaseYear) return false;
+    if (needType && !entry?.releaseType) return false;
+    return true;
+  };
+
+  const getUnsatisfiedUris = (): string[] => {
+    const missing: string[] = [];
+    for (const uri of requestedSet) {
+      const cached = albumMetaMemoryCache.get(uri);
+      if (cached && (cached.releaseYear || cached.releaseType)) {
+        result[uri] = {
+          ...(cached.releaseYear ? { releaseYear: cached.releaseYear } : {}),
+          ...(cached.releaseType ? { releaseType: cached.releaseType } : {}),
+        };
+      }
+      if (!isUriSatisfied(uri)) {
+        missing.push(uri);
+      }
+    }
+    return missing;
+  };
+
+  let missing = getUnsatisfiedUris();
+  if (missing.length === 0) {
+    if (cacheDirty) saveAlbumMetaStorage();
+    return result;
+  }
+
+  // Strategy 1: Spotify Desktop local Hermes collection + LibraryAPI.getAlbums (local, zero Web API traffic)
+  if (!fetchedCoreAlbumsThisSession) {
+    fetchedCoreAlbumsThisSession = true;
+
+    try {
+      const coreRes = await Spicetify.CosmosAsync.get(
+        "sp://core-collection/unstable/@/list/albums/all"
+      );
+      const coreItems: any[] = Array.isArray(coreRes?.items)
+        ? coreRes.items
+        : Array.isArray(coreRes)
+        ? coreRes
+        : [];
+      for (const entry of coreItems) {
+        const album = entry?.album ?? entry;
+        const uri = String(album?.uri ?? album?.link ?? entry?.uri ?? entry?.link ?? "");
+        if (!uri.startsWith("spotify:album:")) continue;
+        const type = extractAlbumReleaseType(album, false) ?? extractAlbumReleaseType(entry, false);
+        recordMeta(
+          uri,
+          album?.year ?? album?.releaseDate ?? album?.release_date ?? album?.date ?? entry?.year,
+          type,
+          Boolean(type)
+        );
+      }
+    } catch {
+      // Ignore if core-collection endpoint is unavailable on this desktop build
+    }
+
+    try {
+      const libApi = Spicetify.Platform?.LibraryAPI;
+      if (libApi?.getAlbums) {
+        const res = await libApi.getAlbums({ limit: 500, offset: 0 });
+        const items: any[] = Array.isArray(res?.items) ? res.items : [];
+        for (const entry of items) {
+          const album = entry?.album ?? entry;
+          const uri = String(album?.uri ?? entry?.uri ?? "");
+          if (!uri.startsWith("spotify:album:")) continue;
+          const type = extractAlbumReleaseType(album, false) ?? extractAlbumReleaseType(entry, false);
+          recordMeta(
+            uri,
+            album?.date ?? album?.releaseDate ?? album?.release_date ?? album?.year,
+            type,
+            Boolean(type)
+          );
+        }
+      }
+    } catch {
+      // Ignore if LibraryAPI.getAlbums is unavailable
+    }
+  }
+
+  missing = getUnsatisfiedUris();
+  if (missing.length === 0 || Date.now() < searchRateLimitedUntil) {
+    if (cacheDirty) saveAlbumMetaStorage();
+    return result;
+  }
+
+  // Strategy 2: User's saved albums via /v1/me/albums (50 albums per call, CosmosAsync -> token fetch)
   if (!fetchedMeAlbumsThisSession) {
     fetchedMeAlbumsThisSession = true;
     let cosmosSucceeded = false;
     let offset = 0;
     const limit = 50;
 
-    while (offset < 500 && needed.size > 0 && Date.now() >= searchRateLimitedUntil) {
+    while (offset < 500 && missing.length > 0 && Date.now() >= searchRateLimitedUntil) {
       try {
         const res = await Spicetify.CosmosAsync.get(
           `https://api.spotify.com/v1/me/albums?limit=${limit}&offset=${offset}`
@@ -582,7 +875,15 @@ export async function fetchAlbumReleaseYears(
         for (const entry of items) {
           const album = entry?.album ?? entry;
           if (album?.uri) {
-            recordAlbumYear(String(album.uri), album.release_date ?? album.date ?? album.year);
+            recordMeta(
+              String(album.uri),
+              album.release_date ?? album.date ?? album.year,
+              normalizeWebApiAlbumType(
+                album.album_type,
+                album.total_tracks ?? album.tracks?.total
+              ),
+              false
+            );
           }
         }
         if (items.length < limit || !res?.next) break;
@@ -595,12 +896,12 @@ export async function fetchAlbumReleaseYears(
       }
     }
 
-    if (!cosmosSucceeded && needed.size > 0 && Date.now() >= searchRateLimitedUntil) {
+    if (!cosmosSucceeded && missing.length > 0 && Date.now() >= searchRateLimitedUntil) {
       try {
         const token = await getSpotifyAccessToken();
         if (token) {
           let tokenOffset = 0;
-          while (tokenOffset < 500 && needed.size > 0 && Date.now() >= searchRateLimitedUntil) {
+          while (tokenOffset < 500 && missing.length > 0 && Date.now() >= searchRateLimitedUntil) {
             const resp = await fetch(
               `https://api.spotify.com/v1/me/albums?limit=${limit}&offset=${tokenOffset}`,
               { headers: { Authorization: `Bearer ${token}` } }
@@ -616,7 +917,15 @@ export async function fetchAlbumReleaseYears(
             for (const entry of items) {
               const album = entry?.album ?? entry;
               if (album?.uri) {
-                recordAlbumYear(String(album.uri), album.release_date ?? album.date ?? album.year);
+                recordMeta(
+                  String(album.uri),
+                  album.release_date ?? album.date ?? album.year,
+                  normalizeWebApiAlbumType(
+                    album.album_type,
+                    album.total_tracks ?? album.tracks?.total
+                  ),
+                  false
+                );
               }
             }
             if (items.length < limit || !data?.next) break;
@@ -629,18 +938,20 @@ export async function fetchAlbumReleaseYears(
     }
   }
 
-  // Strategy 2: Spotify internal GraphQL getAlbum for any remaining missing album URIs (throttled)
-  if (needed.size > 0 && Date.now() >= searchRateLimitedUntil) {
-    const getAlbumDef =
-      Spicetify.GraphQL?.Definitions?.getAlbum ??
-      Spicetify.GraphQL?.Definitions?.getAlbumMetadata;
+  missing = getUnsatisfiedUris();
+
+  // Strategy 3: Spotify internal GraphQL getAlbum for any remaining missing album URIs (throttled)
+  // Also fills exact EP vs Single classification (`albumUnion.type`) when not already exact.
+  const graphQLTargets = missing.filter((uri) => !attemptedGraphQLMetaUris.has(uri));
+  if (graphQLTargets.length > 0 && Date.now() >= searchRateLimitedUntil) {
+    const getAlbumDef = findGraphQLAlbumDefinition();
     if (getAlbumDef) {
-      const remaining = Array.from(needed);
       const concurrency = 3;
       let cursor = 0;
       const worker = async () => {
-        while (cursor < remaining.length && Date.now() >= searchRateLimitedUntil) {
-          const uri = remaining[cursor++];
+        while (cursor < graphQLTargets.length && Date.now() >= searchRateLimitedUntil) {
+          const uri = graphQLTargets[cursor++];
+          attemptedGraphQLMetaUris.add(uri);
           try {
             const res = await runGraphQLQuery(getAlbumDef, {
               uri,
@@ -656,31 +967,52 @@ export async function fetchAlbumReleaseYears(
                 albumNode?.releaseDate ??
                 albumNode?.release_date
             );
-            if (year) {
-              recordAlbumYear(uri, year);
-            } else {
-              albumYearMemoryCache.set(uri, "");
-            }
+            const albumType = extractAlbumReleaseType(albumNode, true);
+            recordMeta(uri, year, albumType, Boolean(albumType));
           } catch (err) {
             if (isRateLimitError(err)) {
               noteSearchRateLimit();
               break;
             }
-            albumYearMemoryCache.set(uri, "");
           }
         }
       };
       await Promise.all(
-        Array.from({ length: Math.min(concurrency, remaining.length) }, () => worker())
+        Array.from({ length: Math.min(concurrency, graphQLTargets.length) }, () => worker())
       );
     }
   }
 
   if (cacheDirty) {
-    saveAlbumYearStorage();
+    saveAlbumMetaStorage();
+  }
+
+  // Ensure result reflects all freshly hydrated entries
+  for (const uri of requestedSet) {
+    const cached = albumMetaMemoryCache.get(uri);
+    if (cached && (cached.releaseYear || cached.releaseType)) {
+      result[uri] = {
+        ...(cached.releaseYear ? { releaseYear: cached.releaseYear } : {}),
+        ...(cached.releaseType ? { releaseType: cached.releaseType } : {}),
+      };
+    }
   }
 
   return result;
+}
+
+/**
+ * Lazily hydrates 4-digit release years for official saved Spotify albums (`spotify:album:<id>`).
+ */
+export async function fetchAlbumReleaseYears(
+  albumUris: string[]
+): Promise<Record<string, string>> {
+  const meta = await fetchAlbumMetadata(albumUris, { needYear: true, needType: false });
+  const years: Record<string, string> = {};
+  for (const [uri, info] of Object.entries(meta)) {
+    if (info.releaseYear) years[uri] = info.releaseYear;
+  }
+  return years;
 }
 
 export interface PlaylistSummary {
@@ -715,16 +1047,22 @@ function flattenRootlist(items: any[], out: PlaylistSummary[]): void {
 }
 
 /**
- * Fetches all playlists from the user's sidebar rootlist (including inside folders).
+ * Fetches all playlists from the user's sidebar rootlist (including inside folders),
+ * reporting whether the list came from Spotify's authoritative full RootlistAPI.
  */
-export async function fetchUserPlaylists(): Promise<PlaylistSummary[]> {
+export async function fetchUserPlaylistsWithSource(): Promise<{
+  playlists: PlaylistSummary[];
+  authoritative: boolean;
+}> {
   try {
     const rootlistApi = Spicetify.Platform?.RootlistAPI;
     if (rootlistApi?.getContents) {
       const res = await rootlistApi.getContents();
       const flat: PlaylistSummary[] = [];
       flattenRootlist(res?.items ?? [], flat);
-      if (flat.length > 0) return flat;
+      if (flat.length > 0) {
+        return { playlists: flat, authoritative: true };
+      }
     }
   } catch (err) {
     console.warn("[Local Files +] RootlistAPI fallback triggered:", err);
@@ -758,7 +1096,15 @@ export async function fetchUserPlaylists(): Promise<PlaylistSummary[]> {
     console.warn("[Local Files +] Failed to fetch playlists via CosmosAsync:", err);
   }
 
-  return collected;
+  return { playlists: collected, authoritative: false };
+}
+
+/**
+ * Fetches all playlists from the user's sidebar rootlist (including inside folders).
+ */
+export async function fetchUserPlaylists(): Promise<PlaylistSummary[]> {
+  const { playlists } = await fetchUserPlaylistsWithSource();
+  return playlists;
 }
 
 function pickPositiveNumber(...values: unknown[]): number {

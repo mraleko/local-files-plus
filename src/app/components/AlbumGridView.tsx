@@ -1,13 +1,15 @@
 import { resolveArtistSegments } from "../../core/resolver";
 import {
   derivePrimaryArtistFromTracks,
-  fetchAlbumReleaseYears,
+  fetchAlbumMetadata,
   fetchPlaylistDetails,
   fetchSidebarLibrary,
-  fetchUserPlaylists,
+  fetchUserPlaylistsWithSource,
   getMosaicFallbackUrl,
   navigateToUri,
   playContext,
+  scrapeSidebarAlbumReleaseTypes,
+  type OfficialAlbumMeta,
   type PlaylistSummary,
 } from "../../core/spotifyApi";
 import { getReleaseTypeLabel, store } from "../../core/storage";
@@ -21,6 +23,27 @@ import { ExactArtistLinks } from "./ExactArtistText";
 const React = Spicetify.React;
 
 export const FROM_ALBUMS_SESSION_KEY = "lfp:from-albums";
+const LIBRARY_SEARCH_SESSION_KEY = "lfp:library-search";
+
+function readStoredSearchQuery(): string {
+  try {
+    return sessionStorage.getItem(LIBRARY_SEARCH_SESSION_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredSearchQuery(value: string): void {
+  try {
+    if (value) {
+      sessionStorage.setItem(LIBRARY_SEARCH_SESSION_KEY, value);
+    } else {
+      sessionStorage.removeItem(LIBRARY_SEARCH_SESSION_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}
 
 const SORT_OPTIONS: Array<{ value: LibrarySortOption; label: string }> = [
   { value: "recents", label: "Recents" },
@@ -193,8 +216,17 @@ export function AlbumGridView() {
     normalizeFilterSetting(store.getState().settings.defaultFilter)
   );
   const [sortMenuOpen, setSortMenuOpen] = React.useState(false);
-  const [searchQuery, setSearchQuery] = React.useState("");
-  const [albumYears, setAlbumYears] = React.useState<Record<string, string>>({});
+  const [searchQuery, setSearchQuery] = React.useState<string>(() => readStoredSearchQuery());
+  const [albumMeta, setAlbumMeta] = React.useState<Record<string, OfficialAlbumMeta>>(() => {
+    const scraped = scrapeSidebarAlbumReleaseTypes();
+    const initial: Record<string, OfficialAlbumMeta> = {};
+    for (const [uri, releaseType] of Object.entries(scraped)) {
+      initial[uri] = { releaseType };
+    }
+    return initial;
+  });
+  const albumMetaRef = React.useRef<Record<string, OfficialAlbumMeta>>(albumMeta);
+  albumMetaRef.current = albumMeta;
   const [fallbackImages, setFallbackImages] = React.useState<Record<string, string>>({});
   const [brokenImages, setBrokenImages] = React.useState<Record<string, boolean>>({});
   const [contextMenu, setContextMenu] = React.useState<{
@@ -210,6 +242,10 @@ export function AlbumGridView() {
   const contextMenuRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => store.subscribe(setState), []);
+
+  React.useEffect(() => {
+    writeStoredSearchQuery(searchQuery);
+  }, [searchQuery]);
 
   React.useEffect(() => {
     try {
@@ -281,12 +317,30 @@ export function AlbumGridView() {
     async (sort: LibrarySortOption, showSpinner: boolean) => {
       if (showSpinner) setLoading(true);
       try {
-        const [items, pls] = await Promise.all([
+        const [items, { playlists: pls, authoritative }] = await Promise.all([
           fetchSidebarLibrary(sort),
-          fetchUserPlaylists(),
+          fetchUserPlaylistsWithSource(),
         ]);
         setRawLibrary(items);
         setPlaylists(pls);
+
+        // Clean up orphaned custom-album entries for playlists that were deleted from Spotify
+        if (authoritative && pls.length > 0 && items.length > 0) {
+          const liveUris = new Set<string>();
+          for (const it of items) liveUris.add(it.uri);
+          for (const pl of pls) liveUris.add(pl.uri);
+          const now = Date.now();
+          const staleUris = Object.values(store.getState().albums)
+            .filter(
+              (cfg) =>
+                !liveUris.has(cfg.playlistUri) &&
+                now - (cfg.createdAt || 0) > 15_000
+            )
+            .map((cfg) => cfg.playlistUri);
+          if (staleUris.length > 0) {
+            store.removeCustomAlbums(staleUris);
+          }
+        }
       } finally {
         if (showSpinner) setLoading(false);
       }
@@ -297,13 +351,16 @@ export function AlbumGridView() {
   React.useEffect(() => {
     void loadLibrary(sortBy, rawLibrary.length === 0);
 
-    // Stay live-synced with Spotify's sidebar LibraryAPI ("Recents" updates on play, pin, save, follow)
+    // Stay live-synced with Spotify's sidebar LibraryAPI & RootlistAPI
     const onLibraryUpdate = () => {
       void loadLibrary(sortBy, false);
     };
 
     const libEvents = Spicetify.Platform?.LibraryAPI?.getEvents?.();
     libEvents?.addListener?.("update", onLibraryUpdate);
+
+    const rootlistEvents = Spicetify.Platform?.RootlistAPI?.getEvents?.();
+    rootlistEvents?.addListener?.("update", onLibraryUpdate);
 
     let songChangeTimer: number | null = null;
     const onSongChange = () => {
@@ -316,6 +373,7 @@ export function AlbumGridView() {
 
     return () => {
       libEvents?.removeListener?.("update", onLibraryUpdate);
+      rootlistEvents?.removeListener?.("update", onLibraryUpdate);
       Spicetify.Player?.removeEventListener?.("songchange", onSongChange);
       if (songChangeTimer !== null) window.clearTimeout(songChangeTimer);
     };
@@ -337,6 +395,7 @@ export function AlbumGridView() {
     let cancelled = false;
 
     const playlistByUri = new Map(playlists.map((p) => [p.uri, p]));
+    const rawUris = new Set(rawLibrary.map((it) => it.uri));
     const uris = customAlbumUrisKey.split(",").filter(Boolean);
 
     for (const uri of uris) {
@@ -344,6 +403,8 @@ export function AlbumGridView() {
       if (!cfg) continue;
 
       const summary = playlistByUri.get(uri);
+      if (!summary && !rawUris.has(uri)) continue;
+
       if (summary && cfg.cachedName !== summary.name) {
         store.updateCustomAlbum(uri, { cachedName: summary.name });
       }
@@ -365,31 +426,48 @@ export function AlbumGridView() {
     return () => {
       cancelled = true;
     };
-  }, [customAlbumUrisKey, playlists]);
+  }, [customAlbumUrisKey, playlists, rawLibrary]);
 
-  // Lazily hydrate release years for official saved albums when sorting by Release year
+  // Lazily hydrate official album release types (Album / EP / Single / Compilation) and release years
   React.useEffect(() => {
-    if (sortBy !== "year") return;
+    const needYear = sortBy === "year";
+    const currentMeta = albumMetaRef.current ?? {};
     const missingAlbumUris = rawLibrary
-      .filter(
-        (item) =>
-          item.kind === "album" &&
-          item.uri.startsWith("spotify:album:") &&
-          !item.releaseYear &&
-          !albumYears[item.uri]
-      )
+      .filter((item) => {
+        if (item.kind !== "album" || !item.uri.startsWith("spotify:album:")) return false;
+        const cached = currentMeta[item.uri];
+        const hasType = Boolean(item.releaseType || cached?.releaseType);
+        const hasYear = Boolean(item.releaseYear || cached?.releaseYear);
+        return !hasType || (needYear && !hasYear);
+      })
       .map((item) => item.uri);
     if (missingAlbumUris.length === 0) return;
 
     let cancelled = false;
-    void fetchAlbumReleaseYears(missingAlbumUris).then((fetched) => {
+    void fetchAlbumMetadata(missingAlbumUris, { needYear, needType: true }).then((fetched) => {
       if (cancelled || Object.keys(fetched).length === 0) return;
-      setAlbumYears((prev) => ({ ...prev, ...fetched }));
+      setAlbumMeta((prev) => {
+        let changed = false;
+        const next: Record<string, OfficialAlbumMeta> = { ...prev };
+        for (const [uri, info] of Object.entries(fetched)) {
+          const cur = prev[uri];
+          const nextYear = info.releaseYear ?? cur?.releaseYear;
+          const nextType = info.releaseType ?? cur?.releaseType;
+          if (nextYear !== cur?.releaseYear || nextType !== cur?.releaseType) {
+            next[uri] = {
+              ...(nextYear ? { releaseYear: nextYear } : {}),
+              ...(nextType ? { releaseType: nextType } : {}),
+            };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
     });
     return () => {
       cancelled = true;
     };
-  }, [sortBy, rawLibrary, albumYears]);
+  }, [sortBy, rawLibrary]);
 
   // Overlay Custom Album flags onto the live sidebar items (preserving exact Spotify sidebar sort order!)
   const libraryItems = React.useMemo<UnifiedLibraryItem[]>(() => {
@@ -420,40 +498,47 @@ export function AlbumGridView() {
         if (resolvedImageUrl !== item.imageUrl) {
           return { ...item, imageUrl: resolvedImageUrl };
         }
-      } else if (item.kind === "album" && !item.releaseYear && albumYears[item.uri]) {
-        return { ...item, releaseYear: albumYears[item.uri] };
+      } else if (item.kind === "album") {
+        const meta = albumMeta[item.uri];
+        const nextYear = item.releaseYear || meta?.releaseYear || "";
+        const nextType = item.releaseType ?? meta?.releaseType;
+        if (nextYear !== item.releaseYear || nextType !== item.releaseType) {
+          return { ...item, releaseYear: nextYear, releaseType: nextType };
+        }
       }
       return item;
     });
 
-    // Include any marked Custom Album not returned in the first sidebar page (e.g. inside a folder)
+    // Include any live marked Custom Album not returned in the first sidebar page (e.g. inside a folder).
+    // Skip configs whose playlist no longer exists in the user's rootlist (deleted/unfollowed playlists).
     let extraIndex = merged.length;
     for (const cfg of Object.values(state.albums)) {
       if (!cfg.isAlbum || seenUris.has(cfg.playlistUri)) continue;
       const pl = playlistByUri.get(cfg.playlistUri);
+      if (!pl) continue;
       const id = cfg.playlistUri.split(":").pop() ?? cfg.playlistUri;
       merged.push({
         id,
         uri: cfg.playlistUri,
         sidebarIndex: extraIndex++,
         kind: "album",
-        name: pl?.name ?? cfg.cachedName ?? "Custom Album",
-        creatorName: cfg.customArtist || cfg.derivedArtist || pl?.ownerName || "Local Files",
+        name: pl.name || cfg.cachedName || "Custom Album",
+        creatorName: cfg.customArtist || cfg.derivedArtist || pl.ownerName || "Local Files",
         creatorUri: null,
-        imageUrl: pl?.imageUrl ?? null,
+        imageUrl: pl.imageUrl ?? null,
         releaseYear: cfg.releaseYear ?? "",
         releaseType: getReleaseTypeLabel(cfg),
         pinned: false,
-        addedAt: cfg.createdAt || pl?.addedAt || 0,
+        addedAt: cfg.createdAt || pl.addedAt || 0,
         lastPlayedAt: 0,
-        trackCount: pl?.trackCount ?? 0,
+        trackCount: pl.trackCount ?? 0,
         isCustomAlbum: true,
         isExplicit: cfg.isExplicit,
       });
     }
 
     return merged;
-  }, [rawLibrary, playlists, state.albums, albumYears]);
+  }, [rawLibrary, playlists, state.albums, albumMeta]);
 
   const visibleItems = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

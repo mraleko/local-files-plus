@@ -223,4 +223,9 @@ test("LocalFilesPlusStore handles custom albums, explicit propagation, overrides
     restored.getCachedLink("artist:destroy lonely", 1000 + 8 * 24 * 60 * 60 * 1000),
     null
   );
+
+  // Pruning deleted custom albums removes them cleanly
+  assert.equal(restored.removeCustomAlbums([plUri, "spotify:playlist:doesnotexist"]), 1);
+  assert.equal(restored.isCustomAlbum(plUri), false);
+  assert.equal(restored.getAlbumConfig(plUri), null);
 });

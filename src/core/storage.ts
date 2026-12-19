@@ -282,6 +282,22 @@ export class LocalFilesPlusStore {
     return updated;
   }
 
+  removeCustomAlbums(playlistUris: Iterable<string>): number {
+    const state = this.getState();
+    let removed = 0;
+    for (const rawUri of playlistUris) {
+      const canonical = normalizePlaylistUri(rawUri);
+      if (canonical && canonical in state.albums) {
+        delete state.albums[canonical];
+        removed++;
+      }
+    }
+    if (removed > 0) {
+      this.saveState(state);
+    }
+    return removed;
+  }
+
   toggleTrackExplicit(
     trackUri: string,
     currentEffectiveExplicit: boolean,
