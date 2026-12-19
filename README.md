@@ -13,7 +13,11 @@ Turn playlists into real albums, browse an Apple Music–style library, link loc
 
 <br />
 
-<img src="docs/screenshots/custom-album-view.png" alt="Custom Album Page and Local File Artist Sidebar" width="100%" />
+| Before (Default Spotify) | After (Local Files +) |
+| :---: | :---: |
+| <img src="docs/screenshots/wlr-before.png" alt="Before — Default Spotify Local Files Playlist" width="100%" /> | <img src="docs/screenshots/wlr-after.png" alt="After — Local Files + Custom Album" width="100%" /> |
+
+<sub>Every song in <em>Whole Lotta Red V1</em> is a local file — turned into a native album page with artist profile, track numbers, and Explicit badges.</sub>
 
 </div>
 
@@ -27,22 +31,26 @@ Click the **Library** icon in the top bar to browse all your albums, custom albu
 <img src="docs/screenshots/library.png" alt="Full-Page Library Grid" width="100%" />
 
 ### Turn Any Playlist Into a Real Album
-Right-click any playlist and select **Mark as album**. It transforms into a native Spotify album page — complete with:
+Open any playlist's `⋯` menu (or right-click it) and select **Mark as album** and **Mark explicit**. It transforms into a native Spotify album page — complete with:
 - **`Album`** label, artist profile photo, clickable artist name, optional **release year**, and full tracklist duration with seconds.
-- Clean 3-column album tracklist (no playlist clutter like `+ Add`, `Date added`, or `Album` columns) plus **`List` / `Compact`** view switching.
+- Clean 3-column album tracklist (no playlist clutter like `+ Add`, `Date added`, or `Album` columns), native **`E`** explicit badges, and **`List` / `Compact`** view switching.
 - **`More by <Artist>`** at the bottom so it feels just like an official release.
 - **`Album • Artist`** in your left sidebar, while staying a normal synced playlist on your phone.
 
-### Custom Cover Art Everywhere
-Play any song from a Custom Album — even official Spotify tracks mixed in with local files — and your custom album cover shows up across the **Now Playing bar**, **Now Playing View**, **Next in queue**, and **Queue**. When Autoplay or another song plays next, normal covers come right back.
+<p align="center">
+  <img src="docs/screenshots/mark-menu.png" alt="Mark as album and Mark explicit menu options" width="75%" />
+</p>
 
-### Real Artist Profiles & Info for Local Files
-Local songs automatically connect to their real Spotify artist (and album) whenever the name matches:
-- Click artist names on local tracks anywhere — in playlists, Local Files, the player bar, Now Playing View, and Queue.
+### Live Artist Info & Custom Cover Art Everywhere
+Local songs automatically link to their real Spotify artist (and album) whenever the name matches:
 - Playing a local file fills the right-side **Now Playing View** with **`About the artist`** (photo, monthly listeners, Follow button, bio), **`On tour`**, and **`Merch`**.
+- Click artist names on local tracks anywhere — in playlists, Local Files, the player bar, Now Playing View, and Queue.
+- Playing any song from a Custom Album — even official Spotify tracks mixed in with local files — keeps your custom album cover across the **Now Playing bar**, **Now Playing View**, **Next in queue**, and **Queue**.
 
-### Explicit (`E`) Tags & Native Editing
-- Right-click any playlist or song to add or remove Spotify's native **`E`** badge (works in tracklists and Queue).
+<img src="docs/screenshots/custom-album-view.png" alt="Local file album with live About the artist and On tour cards" width="100%" />
+<sub>All 7 tracks in <em>overseas</em> are local files — displaying live artist info, tour dates, release year, and Explicit badges.</sub>
+
+### Native Artist & Release Year Editing
 - Open Spotify's normal **Edit details** popup on any Custom Album to set the **Artist** and optional **Year**.
 - Right-click any song on Spotify's **Local Files** page → **Create album** to automatically group every local track with that album name into a ready-to-play Custom Album.
 
