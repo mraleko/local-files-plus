@@ -54,7 +54,9 @@ Local songs automatically link to their real Spotify artist (and album) whenever
 - Open Spotify's normal **Edit details** popup on any Custom Album to set the **Artist** and optional **Year**.
 - Right-click any song on Spotify's **Local Files** page → **Create album** to automatically group every local track with that album name into a ready-to-play Custom Album.
 
-<img src="docs/screenshots/edit-details.png" alt="Edit Details Modal with Artist and Release Year" width="100%" />
+<p align="center">
+  <img src="docs/screenshots/edit-details-crop.png" alt="Edit Details Modal with Artist and Release Year" width="520" />
+</p>
 
 ---
 
