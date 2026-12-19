@@ -26,9 +26,9 @@ Turn playlists into real albums, browse an Apple Music–style library, link loc
 ## What It Does
 
 ### Full-Page Library
-Click the **Library** icon in the top bar to browse all your albums, custom albums, playlists, artists, and local files in a clean, full-screen grid — with instant search and the exact same pins & sorting as your Spotify sidebar.
+Click the **Library** icon in the top bar to browse your library in a clean, full-screen grid — with **All / Albums / Playlists / Artists** filter pills, instant search, and the exact same pins & sorting as your Spotify sidebar.
 
-<img src="docs/screenshots/library.png" alt="Full-Page Library Grid" width="100%" />
+<img src="docs/screenshots/library-view.png" alt="Full-Page Library Grid with Albums filter" width="100%" />
 
 ### Turn Any Playlist Into a Real Album
 Open any playlist's `⋯` menu (or right-click it) and select **Mark as album** and **Mark explicit**. It transforms into a native Spotify album page — complete with:
