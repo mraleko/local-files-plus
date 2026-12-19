@@ -188,7 +188,7 @@ const EXT_CSS = `
 }
 
 .lfp-ext-multi-artist {
-  display: inline;
+  min-width: 0;
 }
 
 .lfp-ext-back-to-albums {
@@ -2581,10 +2581,29 @@ async function enhanceLocalArtistElement(
     return;
   }
 
-  // Multi-artist local tag
+  // Multi-artist local tag — mirror `el`'s tag, classes, and computed typography so
+  // multi-artist rows match single-artist font size, weight, color, and grid placement
   const existingBadge = el.querySelector<HTMLElement>(':scope > [data-lfp-explicit-badge="true"]');
-  const container = document.createElement("span");
-  container.className = "lfp-ext-multi-artist";
+  const computed = window.getComputedStyle(el);
+  const tagName =
+    el.tagName === "DIV" || el.tagName === "P" || el.tagName === "SPAN"
+      ? el.tagName.toLowerCase()
+      : "span";
+  const container = document.createElement(tagName);
+  const inheritedClasses = Array.from(el.classList).filter((c) => c !== "lfp-ext-link");
+  container.className = [...inheritedClasses, "lfp-ext-multi-artist"].join(" ");
+  const encoreId = el.getAttribute("data-encore-id");
+  if (encoreId) {
+    container.setAttribute("data-encore-id", encoreId);
+  }
+  container.style.fontSize = computed.fontSize;
+  container.style.fontWeight = computed.fontWeight;
+  container.style.lineHeight = computed.lineHeight;
+  container.style.fontFamily = computed.fontFamily;
+  container.style.letterSpacing = computed.letterSpacing;
+  if (inheritedClasses.length === 0) {
+    container.style.color = computed.color;
+  }
   container.dataset.lfpMultiFor = "true";
 
   if (existingBadge) {
