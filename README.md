@@ -38,7 +38,7 @@ Open any playlist's `⋯` menu (or right-click it) and select **Mark as album** 
 - **`Album • Artist`** in your left sidebar, while staying a normal synced playlist on your phone.
 
 <p align="center">
-  <img src="docs/screenshots/mark-menu.png" alt="Mark as album and Mark explicit menu options" width="75%" />
+  <img src="docs/screenshots/mark-menu-crop.png" alt="Mark as album and Mark explicit menu options" width="440" />
 </p>
 
 ### Live Artist Info & Custom Cover Art Everywhere
