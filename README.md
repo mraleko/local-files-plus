@@ -113,6 +113,9 @@ Requires the desktop [Spotify](https://www.spotify.com/download/) app *(not Micr
 
 ## FAQ
 
+**It worked right after installing, then disappeared when I opened Spotify from my taskbar/desktop?**  
+Your old shortcut is opening a second copy of Spotify — usually the **Microsoft Store** version on Windows (which Spicetify can't patch). Uninstall the Microsoft Store copy in **Settings → Apps**, unpin your old Spotify icon, run `spicetify apply`, and pin the Spotify window that opens. *(If Spotify itself just updated, run `spicetify backup apply`.)*
+
 **Does this modify or edit my audio files on disk?**  
 No. It never touches, moves, or edits any files on your computer.
 

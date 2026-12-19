@@ -56,3 +56,16 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host ""
 Write-Host "[Local Files +] Installed! Spotify will reopen with the Library button in the top bar." -ForegroundColor Green
+
+# Warn Windows users if the Microsoft Store copy of Spotify is also installed, since old
+# taskbar/desktop pins will keep launching the unpatched Store app instead of %APPDATA%\Spotify.
+try {
+    $StoreSpotify = Get-AppxPackage -Name "SpotifyAB.SpotifyMusic" -ErrorAction SilentlyContinue
+    if ($StoreSpotify) {
+        Write-Host ""
+        Write-Host "[Local Files +] Heads up: The Microsoft Store version of Spotify is also installed." -ForegroundColor Yellow
+        Write-Host "If your taskbar or desktop shortcut opens Spotify without Local Files +:" -ForegroundColor Yellow
+        Write-Host "  1. Uninstall the Microsoft Store Spotify in Settings -> Apps."
+        Write-Host "  2. Unpin your old Spotify taskbar icon and re-pin the Spotify window that just opened."
+    }
+} catch {}
