@@ -20,6 +20,8 @@ import {
   fetchArtistMoreReleases,
   fetchArtistNpvProfile,
   fetchPlaylistDetails,
+  fetchSidebarLibrary,
+  fetchUserPlaylists,
   getMosaicFallbackUrl,
   isLocalTrackUri,
   navigateToUri,
@@ -404,6 +406,138 @@ body.lfp-custom-album-page main [role="grid"] [role="row"] [aria-colindex="2"] i
 body.lfp-custom-album-page .lfp-ext-view-as-first {
   border-top: none !important;
   margin-top: 0 !important;
+}
+
+/* Native-matching fallback rows when Spotify's left sidebar Albums pill bypasses LibraryAPI */
+.lfp-sidebar-custom-albums {
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px 4px;
+  gap: 0;
+}
+
+.lfp-sidebar-custom-albums.lfp-sidebar-collapsed {
+  padding: 0 4px 4px;
+  align-items: center;
+}
+
+.lfp-sidebar-album-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: inherit;
+  text-decoration: none;
+  background: transparent;
+  border: none;
+  width: 100%;
+  text-align: left;
+  min-width: 0;
+  box-sizing: border-box;
+  transition: background-color 120ms ease;
+}
+
+.lfp-sidebar-album-row:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.lfp-sidebar-album-row.lfp-sidebar-row-active {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.lfp-sidebar-collapsed .lfp-sidebar-album-row {
+  width: auto;
+  padding: 8px;
+  gap: 0;
+  justify-content: center;
+}
+
+.lfp-sidebar-album-cover-wrap {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 4px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #282828;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #b3b3b3;
+}
+
+.lfp-sidebar-album-cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.lfp-sidebar-album-play {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.52);
+  color: #ffffff;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  cursor: pointer;
+  padding: 0;
+  transition: opacity 120ms ease;
+}
+
+.lfp-sidebar-album-row:hover .lfp-sidebar-album-play {
+  opacity: 1;
+}
+
+.lfp-sidebar-album-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.lfp-sidebar-collapsed .lfp-sidebar-album-text {
+  display: none;
+}
+
+.lfp-sidebar-album-title {
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.375;
+  color: var(--spice-text, #ffffff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lfp-sidebar-album-row.lfp-sidebar-row-playing .lfp-sidebar-album-title {
+  color: #1ed760;
+}
+
+.lfp-sidebar-album-subtitle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--spice-subtext, #b3b3b3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lfp-sidebar-album-pin {
+  color: #1ed760;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 /* Native-matching "More by <Artist>" shelf below Custom Album tracklist */
@@ -2457,9 +2591,530 @@ function enhancePlaylistHeader(playlistUri: string): void {
   }
 }
 
+interface CachedUnfilteredLibrary {
+  fetchedAt: number;
+  items: any[];
+}
+
+interface SidebarCustomAlbumEntry {
+  uri: string;
+  name: string;
+  artist: string;
+  releaseType: string;
+  imageUrl: string | null;
+  pinned: boolean;
+}
+
+let sidebarAlbumsHookInstalled = false;
+let lastLibraryApiAlbumsInterceptAt = 0;
+let sidebarAlbumsPillActivatedAt = 0;
+let sidebarFallbackTimer: number | null = null;
+const unfilteredSidebarCache = new Map<string, CachedUnfilteredLibrary>();
+let sidebarCustomAlbumsCache: { fetchedAt: number; items: SidebarCustomAlbumEntry[] } | null = null;
+let inFlightSidebarCustomAlbums: Promise<SidebarCustomAlbumEntry[]> | null = null;
+const observedSidebarSearchInputs = new WeakSet<HTMLInputElement>();
+
+function invalidateSidebarAlbumsCaches(): void {
+  unfilteredSidebarCache.clear();
+  sidebarCustomAlbumsCache = null;
+}
+
+function isAlbumsOnlyFilterOptions(options: any): boolean {
+  if (!options || !Array.isArray(options.filters) || options.filters.length !== 1) {
+    return false;
+  }
+  const val = String(options.filters[0] ?? "").trim().toLowerCase();
+  return val === "0" || val === "album" || val === "albums";
+}
+
+function isOfficialAlbumLibraryItem(item: any): boolean {
+  if (!item || typeof item !== "object") return false;
+  const t = String(item.type ?? "").toLowerCase();
+  const uri = String(item.uri ?? "");
+  return t === "album" || uri.startsWith("spotify:album:");
+}
+
+function getEffectiveSidebarCreatorName(item: any): string {
+  const canonicalPl = normalizePlaylistUri(String(item?.uri ?? ""));
+  if (canonicalPl) {
+    const cfg = store.getAlbumConfig(canonicalPl);
+    if (cfg?.isAlbum) {
+      return (
+        cfg.customArtist ||
+        cfg.derivedArtist ||
+        String(item?.owner?.name ?? item?.owner?.displayName ?? "")
+      ).trim();
+    }
+  }
+  if (Array.isArray(item?.artists)) {
+    const joined = item.artists
+      .map((a: any) => a?.name)
+      .filter(Boolean)
+      .join(", ");
+    if (joined) return joined;
+  }
+  return String(item?.owner?.name ?? item?.owner?.displayName ?? item?.name ?? "").trim();
+}
+
+function matchesSidebarTextFilter(item: any, queryLower: string): boolean {
+  if (!queryLower) return true;
+  const name = String(item?.name ?? "").toLowerCase();
+  if (name.includes(queryLower)) return true;
+  const creator = getEffectiveSidebarCreatorName(item).toLowerCase();
+  if (creator.includes(queryLower)) return true;
+  const canonicalPl = normalizePlaylistUri(String(item?.uri ?? ""));
+  if (canonicalPl) {
+    const cfg = store.getAlbumConfig(canonicalPl);
+    if (cfg?.cachedName && cfg.cachedName.toLowerCase().includes(queryLower)) return true;
+  }
+  return false;
+}
+
+/**
+ * Hooks Spicetify.Platform.LibraryAPI.getContents so Spotify's left sidebar "Albums" pill
+ * natively includes marked Custom Albums in Spotify's exact sort order (Recents, Recently added,
+ * Alphabetical, Creator) and sidebar search.
+ */
+function installSidebarAlbumsFilterHook(): void {
+  if (sidebarAlbumsHookInstalled) return;
+  const libApi = Spicetify.Platform?.LibraryAPI as any;
+  if (!libApi || typeof libApi.getContents !== "function") return;
+
+  const origGetContents = libApi.getContents.bind(libApi);
+  sidebarAlbumsHookInstalled = true;
+
+  libApi.getContents = async function lfpWrappedGetContents(options?: Record<string, any>) {
+    if (options && options.__lfpRaw) {
+      const cleanOpts = { ...options };
+      delete cleanOpts.__lfpRaw;
+      return origGetContents(cleanOpts);
+    }
+
+    if (!isAlbumsOnlyFilterOptions(options)) {
+      return origGetContents(options);
+    }
+
+    const customConfigs = store.getAllCustomAlbumConfigs();
+    if (customConfigs.length === 0) {
+      return origGetContents(options);
+    }
+
+    lastLibraryApiAlbumsInterceptAt = Date.now();
+
+    const albumRes = await origGetContents(options);
+
+    try {
+      const sortOrder = String(options?.sortOrder ?? "6");
+      const folderUri = String(options?.folderUri ?? "");
+      const textFilter = String(options?.textFilter ?? "").trim().toLowerCase();
+      const cacheKey = `${sortOrder}::${folderUri}`;
+      const now = Date.now();
+      let cached = unfilteredSidebarCache.get(cacheKey);
+
+      if (!cached || now - cached.fetchedAt > 2500) {
+        const baseOpts: Record<string, any> = {
+          ...(options ?? {}),
+          filters: [],
+          textFilter: "",
+          offset: 0,
+          limit: 500,
+        };
+        delete baseOpts.__lfpRaw;
+
+        const firstPage = await origGetContents(baseOpts);
+        const allItems: any[] = Array.isArray(firstPage?.items) ? [...firstPage.items] : [];
+        const totalAll = Number(firstPage?.totalLength ?? allItems.length) || allItems.length;
+
+        if (totalAll > allItems.length && allItems.length > 0 && allItems.length < 1000) {
+          try {
+            const secondPage = await origGetContents({
+              ...baseOpts,
+              offset: allItems.length,
+              limit: 500,
+            });
+            if (Array.isArray(secondPage?.items)) {
+              allItems.push(...secondPage.items);
+            }
+          } catch {
+            // Keep first page items
+          }
+        }
+
+        cached = { fetchedAt: now, items: allItems };
+        unfilteredSidebarCache.set(cacheKey, cached);
+      }
+
+      const customUriSet = new Set(customConfigs.map((c) => c.playlistUri));
+      const combined: any[] = [];
+      const seenUris = new Set<string>();
+
+      for (const item of cached.items) {
+        const rawUri = String(item?.uri ?? "");
+        if (!rawUri) continue;
+        const isOfficial = isOfficialAlbumLibraryItem(item);
+        const canonicalPl = !isOfficial ? normalizePlaylistUri(rawUri) : null;
+        const isCustom = Boolean(canonicalPl && customUriSet.has(canonicalPl));
+        if (!isOfficial && !isCustom) continue;
+        const dedupeKey = canonicalPl ?? rawUri;
+        if (seenUris.has(dedupeKey)) continue;
+        if (!matchesSidebarTextFilter(item, textFilter)) continue;
+        seenUris.add(dedupeKey);
+        combined.push(item);
+      }
+
+      // Preserve any official album returned in albumRes that fell past the first 1000 unfiltered items
+      const officialPageItems: any[] = Array.isArray(albumRes?.items) ? albumRes.items : [];
+      for (const item of officialPageItems) {
+        const rawUri = String(item?.uri ?? "");
+        if (!rawUri || seenUris.has(rawUri)) continue;
+        seenUris.add(rawUri);
+        combined.push(item);
+      }
+
+      // Creator sort ("2"): respect custom album artist overrides while keeping pinned items first
+      if (sortOrder === "2") {
+        const originalIndex = new Map<any, number>();
+        combined.forEach((it, idx) => originalIndex.set(it, idx));
+        combined.sort((a, b) => {
+          const pinA = Boolean(a?.pinned);
+          const pinB = Boolean(b?.pinned);
+          if (pinA !== pinB) return pinA ? -1 : 1;
+          if (pinA && pinB) return (originalIndex.get(a) ?? 0) - (originalIndex.get(b) ?? 0);
+          const cA = getEffectiveSidebarCreatorName(a);
+          const cB = getEffectiveSidebarCreatorName(b);
+          const cmp = cA.localeCompare(cB, undefined, { sensitivity: "base" });
+          return cmp !== 0
+            ? cmp
+            : String(a?.name ?? "").localeCompare(String(b?.name ?? ""), undefined, {
+                sensitivity: "base",
+              });
+        });
+      }
+
+      const offset = Math.max(0, Number(options?.offset ?? 0) || 0);
+      const limit = Math.max(1, Number(options?.limit ?? 50) || 50);
+      const pageItems = combined.slice(offset, offset + limit);
+
+      setTimeout(() => triggerEnhance(), 30);
+
+      return {
+        ...(albumRes ?? {}),
+        items: pageItems,
+        totalLength: combined.length,
+        unfilteredTotalLength: Math.max(
+          Number(albumRes?.unfilteredTotalLength ?? 0) || 0,
+          combined.length
+        ),
+        offset,
+        limit,
+      };
+    } catch (err) {
+      console.debug("[Local Files +] Sidebar Albums filter hook fallback:", err);
+      return albumRes;
+    }
+  };
+
+  try {
+    const libEvents = libApi.getEvents?.();
+    libEvents?.addListener?.("update", invalidateSidebarAlbumsCaches);
+    const rootlistEvents = Spicetify.Platform?.RootlistAPI?.getEvents?.();
+    rootlistEvents?.addListener?.("update", invalidateSidebarAlbumsCaches);
+  } catch {
+    // Ignore event hook errors
+  }
+}
+
+function isLightChipBackground(el: HTMLElement): boolean {
+  try {
+    const bg = getComputedStyle(el).backgroundColor;
+    const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+    if (!m) return false;
+    return Number(m[1]) > 180 && Number(m[2]) > 180 && Number(m[3]) > 180;
+  } catch {
+    return false;
+  }
+}
+
+function isSidebarAlbumsFilterActive(sidebar: HTMLElement): boolean {
+  const buttons = sidebar.querySelectorAll<HTMLElement>(
+    'button, [role="button"], [role="checkbox"], [role="tab"]'
+  );
+  for (const btn of buttons) {
+    if (
+      btn.closest('[role="list"], [role="grid"], .lfp-sidebar-custom-albums') ||
+      btn.offsetParent === null
+    ) {
+      continue;
+    }
+    const text = (btn.textContent ?? "").trim();
+    if (!/^albums$/i.test(text)) continue;
+
+    if (
+      btn.getAttribute("aria-checked") === "true" ||
+      btn.getAttribute("aria-pressed") === "true" ||
+      btn.getAttribute("aria-selected") === "true" ||
+      isLightChipBackground(btn)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function loadLiveSidebarCustomAlbums(): Promise<SidebarCustomAlbumEntry[]> {
+  if (sidebarCustomAlbumsCache && Date.now() - sidebarCustomAlbumsCache.fetchedAt < 8000) {
+    return Promise.resolve(sidebarCustomAlbumsCache.items);
+  }
+  if (inFlightSidebarCustomAlbums) return inFlightSidebarCustomAlbums;
+
+  inFlightSidebarCustomAlbums = (async () => {
+    try {
+      const [rawItems, playlists] = await Promise.all([
+        fetchSidebarLibrary("recents"),
+        fetchUserPlaylists(),
+      ]);
+      const playlistByUri = new Map(playlists.map((p) => [p.uri, p]));
+      const results: SidebarCustomAlbumEntry[] = [];
+      const seen = new Set<string>();
+
+      for (const item of rawItems) {
+        if (item.kind !== "playlist") continue;
+        const cfg = store.getAlbumConfig(item.uri);
+        if (!cfg?.isAlbum) continue;
+        seen.add(item.uri);
+        const pl = playlistByUri.get(item.uri);
+        const rawImg = item.imageUrl ?? pl?.imageUrl ?? cfg.cachedImageUrl ?? null;
+        results.push({
+          uri: item.uri,
+          name: item.name || pl?.name || cfg.cachedName || "Custom Album",
+          artist:
+            cfg.customArtist || cfg.derivedArtist || item.creatorName || pl?.ownerName || "Local Files",
+          releaseType: getReleaseTypeLabel(cfg),
+          imageUrl: rawImg ? getMosaicFallbackUrl(rawImg) ?? rawImg : null,
+          pinned: item.pinned,
+        });
+      }
+
+      for (const cfg of store.getAllCustomAlbumConfigs()) {
+        if (seen.has(cfg.playlistUri)) continue;
+        const pl = playlistByUri.get(cfg.playlistUri);
+        if (!pl) continue;
+        seen.add(cfg.playlistUri);
+        const rawImg = pl.imageUrl ?? cfg.cachedImageUrl ?? null;
+        results.push({
+          uri: cfg.playlistUri,
+          name: pl.name || cfg.cachedName || "Custom Album",
+          artist: cfg.customArtist || cfg.derivedArtist || pl.ownerName || "Local Files",
+          releaseType: getReleaseTypeLabel(cfg),
+          imageUrl: rawImg ? getMosaicFallbackUrl(rawImg) ?? rawImg : null,
+          pinned: false,
+        });
+      }
+
+      sidebarCustomAlbumsCache = { fetchedAt: Date.now(), items: results };
+      return results;
+    } catch {
+      return [];
+    } finally {
+      inFlightSidebarCustomAlbums = null;
+    }
+  })();
+
+  return inFlightSidebarCustomAlbums;
+}
+
+function removeSidebarAlbumsFallback(sidebar: HTMLElement): void {
+  sidebar
+    .querySelectorAll<HTMLElement>('[data-lfp-sidebar-albums="true"]')
+    .forEach((el) => el.remove());
+}
+
+function renderSidebarAlbumsFallback(
+  sidebar: HTMLElement,
+  entries: SidebarCustomAlbumEntry[]
+): void {
+  const searchInput = sidebar.querySelector<HTMLInputElement>(
+    'input[type="search"], input[role="searchbox"], input[placeholder*="Search"]'
+  );
+  if (searchInput && !observedSidebarSearchInputs.has(searchInput)) {
+    observedSidebarSearchInputs.add(searchInput);
+    searchInput.addEventListener("input", () => triggerEnhance());
+  }
+  const q = (searchInput?.value ?? "").trim().toLowerCase();
+
+  const filtered = q
+    ? entries.filter(
+        (e) => e.name.toLowerCase().includes(q) || e.artist.toLowerCase().includes(q)
+      )
+    : entries;
+
+  if (filtered.length === 0) {
+    removeSidebarAlbumsFallback(sidebar);
+    return;
+  }
+
+  const listEl = sidebar.querySelector<HTMLElement>('[role="list"], [role="grid"], ul');
+  if (!listEl || !listEl.parentElement) return;
+
+  const isCollapsed = sidebar.getBoundingClientRect().width < 140;
+  const activePlaylistUri = getCurrentPlaylistUriFromPath();
+  const playingContextUri = normalizePlaylistUri(Spicetify.Player?.data?.context?.uri ?? "");
+  const signature = JSON.stringify({
+    isCollapsed,
+    activePlaylistUri,
+    playingContextUri,
+    items: filtered.map((e) => [e.uri, e.name, e.artist, e.releaseType, e.imageUrl, e.pinned]),
+  });
+
+  let container = sidebar.querySelector<HTMLElement>('[data-lfp-sidebar-albums="true"]');
+  if (container && container.dataset.lfpSig === signature && container.nextElementSibling === listEl) {
+    return;
+  }
+
+  if (!container) {
+    container = document.createElement("div");
+    container.className = "lfp-sidebar-custom-albums";
+    container.dataset.lfpSidebarAlbums = "true";
+    listEl.parentElement.insertBefore(container, listEl);
+  } else if (container.nextElementSibling !== listEl) {
+    listEl.parentElement.insertBefore(container, listEl);
+  }
+
+  container.classList.toggle("lfp-sidebar-collapsed", isCollapsed);
+  container.dataset.lfpSig = signature;
+  container.innerHTML = "";
+
+  for (const item of filtered) {
+    const row = document.createElement("div");
+    row.className = "lfp-sidebar-album-row";
+    row.setAttribute("role", "button");
+    row.tabIndex = 0;
+    row.title = isCollapsed ? `${item.name} • ${item.releaseType} • ${item.artist}` : item.name;
+    if (activePlaylistUri === item.uri) row.classList.add("lfp-sidebar-row-active");
+    if (playingContextUri === item.uri) row.classList.add("lfp-sidebar-row-playing");
+
+    row.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      navigateToUri(item.uri);
+    });
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        navigateToUri(item.uri);
+      }
+    });
+
+    const coverWrap = document.createElement("div");
+    coverWrap.className = "lfp-sidebar-album-cover-wrap";
+    if (item.imageUrl) {
+      const img = document.createElement("img");
+      img.className = "lfp-sidebar-album-cover";
+      img.src = item.imageUrl;
+      img.alt = item.name;
+      coverWrap.appendChild(img);
+    } else {
+      coverWrap.innerHTML =
+        '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+    }
+
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "lfp-sidebar-album-play";
+    playBtn.title = `Play ${item.name}`;
+    playBtn.innerHTML =
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M7.05 3.606l13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z"/></svg>';
+    playBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void playContext(item.uri);
+    });
+    coverWrap.appendChild(playBtn);
+    row.appendChild(coverWrap);
+
+    const textWrap = document.createElement("div");
+    textWrap.className = "lfp-sidebar-album-text";
+
+    const titleEl = document.createElement("span");
+    titleEl.className = "lfp-sidebar-album-title";
+    titleEl.textContent = item.name;
+    textWrap.appendChild(titleEl);
+
+    const subEl = document.createElement("span");
+    subEl.className = "lfp-sidebar-album-subtitle";
+    if (item.pinned) {
+      const pinSpan = document.createElement("span");
+      pinSpan.className = "lfp-sidebar-album-pin";
+      pinSpan.innerHTML =
+        '<svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M8.822.797a2.72 2.72 0 0 1 3.847 0l2.534 2.533a2.72 2.72 0 0 1 0 3.848l-3.678 3.678-1.337 4.988-4.486-4.486L1.28 15.78a.75.75 0 0 1-1.06-1.06l4.422-4.422L.156 5.812l4.987-1.337L8.822.797z"/></svg>';
+      subEl.appendChild(pinSpan);
+    }
+    const subText = document.createElement("span");
+    subText.textContent = `${item.releaseType} • ${item.artist}`;
+    subEl.appendChild(subText);
+    textWrap.appendChild(subEl);
+
+    row.appendChild(textWrap);
+    container.appendChild(row);
+  }
+}
+
+/**
+ * Fallback for Spotify builds where the left sidebar's "Albums" pill bypasses LibraryAPI.getContents.
+ * Only activates if the Albums pill is active and no native custom album rows were injected via Tier 1.
+ */
+function syncSidebarAlbumsFallback(
+  sidebar: HTMLElement,
+  customById: Map<string, CustomAlbumConfig>,
+  hasNativeCustomAlbumRow: boolean
+): void {
+  const albumsActive = isSidebarAlbumsFilterActive(sidebar);
+  if (!albumsActive || customById.size === 0) {
+    sidebarAlbumsPillActivatedAt = 0;
+    if (sidebarFallbackTimer !== null) {
+      window.clearTimeout(sidebarFallbackTimer);
+      sidebarFallbackTimer = null;
+    }
+    removeSidebarAlbumsFallback(sidebar);
+    return;
+  }
+
+  // If Tier 1 (LibraryAPI.getContents hook) handled the Albums pill natively, never duplicate
+  if (hasNativeCustomAlbumRow || Date.now() - lastLibraryApiAlbumsInterceptAt < 15_000) {
+    removeSidebarAlbumsFallback(sidebar);
+    return;
+  }
+
+  // Brief grace window after clicking Albums so Tier 1 has a chance to intercept first
+  const now = Date.now();
+  if (sidebarAlbumsPillActivatedAt === 0) {
+    sidebarAlbumsPillActivatedAt = now;
+    if (sidebarFallbackTimer !== null) window.clearTimeout(sidebarFallbackTimer);
+    sidebarFallbackTimer = window.setTimeout(() => {
+      sidebarFallbackTimer = null;
+      triggerEnhance();
+    }, 220);
+    return;
+  }
+  if (now - sidebarAlbumsPillActivatedAt < 180) {
+    return;
+  }
+
+  if (sidebarCustomAlbumsCache && now - sidebarCustomAlbumsCache.fetchedAt < 8000) {
+    renderSidebarAlbumsFallback(sidebar, sidebarCustomAlbumsCache.items);
+  } else {
+    void loadLiveSidebarCustomAlbums().then((entries) => {
+      if (isSidebarAlbumsFilterActive(sidebar)) {
+        renderSidebarAlbumsFallback(sidebar, entries);
+      }
+    });
+  }
+}
+
 /**
  * Updates the Left Sidebar ("Your Library") so playlists marked as Custom Albums
- * display "Album • <Artist>" instead of "Playlist • <Owner>" while preserving the pin icon.
+ * display "Album • <Artist>" instead of "Playlist • <Owner>" while preserving the pin icon,
+ * and ensures Custom Albums appear when the sidebar's "Albums" pill is selected.
  */
 function enhanceLibrarySidebar(): void {
   const sidebar = document.querySelector<HTMLElement>(
@@ -2484,7 +3139,10 @@ function enhanceLibrarySidebar(): void {
     '[role="listitem"], [role="row"], li'
   );
 
+  let hasNativeCustomAlbumRow = false;
+
   for (const row of rows) {
+    if (row.closest('[data-lfp-sidebar-albums="true"]')) continue;
     let matchedCfg: CustomAlbumConfig | null = null;
 
     // Strategy A: Match by Spotify's listrow URI attributes (id / aria-labelledby)
@@ -2501,8 +3159,14 @@ function enhanceLibrarySidebar(): void {
       matchedCfg = customById.get(idMatch[1]) ?? null;
     }
 
-    // Strategy B: Fallback match by title text inside the sidebar row
-    if (!matchedCfg && customByName.size > 0) {
+    const isNonPlaylistEntityRow = Boolean(
+      row.querySelector(
+        '[id*="spotify:album:"], [aria-labelledby*="spotify:album:"], [id*="spotify:artist:"], [aria-labelledby*="spotify:artist:"], [id*="spotify:show:"], [aria-labelledby*="spotify:show:"]'
+      )
+    ) || /spotify:(?:album|artist|show):/.test(row.getAttribute("aria-labelledby") ?? "");
+
+    // Strategy B: Fallback match by title text inside the sidebar row (playlist rows only)
+    if (!matchedCfg && !isNonPlaylistEntityRow && customByName.size > 0) {
       const titleEl = row.querySelector<HTMLElement>(
         '[id^="listrow-title-"], p, span[dir="auto"]'
       );
@@ -2510,6 +3174,10 @@ function enhanceLibrarySidebar(): void {
       if (titleText && customByName.has(titleText)) {
         matchedCfg = customByName.get(titleText) ?? null;
       }
+    }
+
+    if (matchedCfg) {
+      hasNativeCustomAlbumRow = true;
     }
 
     // Walk text nodes in the row to update or restore "Playlist • Owner" -> "Album • Artist"
@@ -2564,6 +3232,8 @@ function enhanceLibrarySidebar(): void {
       }
     }
   }
+
+  syncSidebarAlbumsFallback(sidebar, customById, hasNativeCustomAlbumRow);
 }
 
 const VALID_SPOTIFY_ARTIST_HREF_RE =
@@ -5029,6 +5699,7 @@ function enhanceEditDetailsModal(): void {
   }
 
   injectExtensionStyles();
+  installSidebarAlbumsFilterHook();
   registerContextMenus();
   setupDelegatedLinkClicks();
 
@@ -5109,6 +5780,7 @@ function enhanceEditDetailsModal(): void {
   });
 
   store.subscribe(() => {
+    invalidateSidebarAlbumsCaches();
     scheduleEnhance(true);
   });
 

@@ -504,6 +504,7 @@ export async function fetchSavedAlbums(): Promise<UnifiedAlbumCard[]> {
         filters: ["0"], // Albums filter in Spotify desktop LibraryAPI
         limit: 500,
         offset: 0,
+        __lfpRaw: true,
       });
       const rawItems: any[] = res?.items ?? [];
       const albums = rawItems
