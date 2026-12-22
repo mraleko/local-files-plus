@@ -394,6 +394,7 @@ body.lfp-custom-album-page [data-lfp-hide-date-added="true"],
 body.lfp-custom-album-page [data-lfp-hide-sort-item="true"],
 body.lfp-custom-album-page [data-lfp-hide-rec="true"],
 body.lfp-custom-album-page [data-lfp-album-thumb="true"],
+body.lfp-custom-album-page [data-lfp-hide-note-icon="true"],
 body.lfp-custom-album-page .Root__main-view .main-trackList-rowImage,
 body.lfp-custom-album-page #main-view .main-trackList-rowImage,
 body.lfp-custom-album-page main .main-trackList-rowImage,
@@ -401,6 +402,30 @@ body.lfp-custom-album-page .Root__main-view [role="grid"] [role="row"] [aria-col
 body.lfp-custom-album-page #main-view [role="grid"] [role="row"] [aria-colindex="2"] img,
 body.lfp-custom-album-page main [role="grid"] [role="row"] [aria-colindex="2"] img {
   display: none !important;
+}
+
+.lfp-ext-injected-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 16px;
+  font-size: 1rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--spice-subtext, #b3b3b3);
+  pointer-events: none;
+  user-select: none;
+}
+
+.lfp-ext-injected-num.lfp-ext-injected-num-active {
+  color: #1ed760;
+}
+
+body.lfp-custom-album-page [role="row"]:hover .lfp-ext-injected-num,
+body.lfp-custom-album-page [role="row"]:focus-within .lfp-ext-injected-num {
+  opacity: 0 !important;
+  visibility: hidden !important;
 }
 
 body.lfp-custom-album-page .lfp-ext-view-as-first {
@@ -4013,7 +4038,7 @@ function enhanceAlbumTracklistColumns(isCustomAlbum: boolean, rows: HTMLElement[
 
   for (const ch of colHeaders) {
     const text = (ch.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (!/^(album|date added)$/i.test(text)) continue;
+    if (!/^(album(\s+or\s+podcast)?|date added)$/i.test(text)) continue;
 
     const info = findGridContainerForCell(ch, mainRoot);
     if (!info) continue;
@@ -4091,10 +4116,110 @@ function enhanceAlbumTracklistColumns(isCustomAlbum: boolean, rows: HTMLElement[
   }
 }
 
+function isGreenPlayingColor(el: Element): boolean {
+  try {
+    const cs = getComputedStyle(el);
+    const check = (c: string) => {
+      const m = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+      return Boolean(m && Number(m[2]) > 140 && Number(m[2]) > Number(m[1]) + 40);
+    };
+    return check(cs.color) || check(cs.fill);
+  } catch {
+    return false;
+  }
+}
+
+function clearInjectedTrackNumber(col1: HTMLElement): void {
+  col1
+    .querySelectorAll<HTMLElement>('[data-lfp-injected-num="true"]')
+    .forEach((el) => el.remove());
+  col1
+    .querySelectorAll<HTMLElement>('[data-lfp-hide-note-icon="true"]')
+    .forEach((el) => delete el.dataset.lfpHideNoteIcon);
+}
+
+/**
+ * On Spotify's "Album or podcast" playlist layout, Spotify renders a music-note SVG (♪)
+ * instead of 1, 2, 3... in column 1. On Custom Albums, replace that idle note icon with
+ * the real 1-based track number while keeping Spotify's hover Play button and playing
+ * green equalizer untouched.
+ */
+function syncCustomAlbumTrackNumber(
+  row: HTMLElement,
+  col1: HTMLElement,
+  fallbackIndex: number,
+  isCustomAlbum: boolean,
+  rowTrackUri: string | null
+): void {
+  if (!isCustomAlbum) {
+    clearInjectedTrackNumber(col1);
+    return;
+  }
+
+  // If Spotify already renders a native numeric track index in col 1, leave it untouched
+  const hasNativeNumber = Boolean(col1.querySelector('[data-lfp-track-num="true"]'));
+  if (hasNativeNumber) {
+    clearInjectedTrackNumber(col1);
+    return;
+  }
+
+  // Never cover Spotify's animated green equalizer icon while the track is actively playing
+  const hasEqualizerImg = Boolean(col1.querySelector("img"));
+  const nonButtonSvgs = Array.from(col1.querySelectorAll<SVGElement>("svg")).filter(
+    (svg) => !svg.closest("button")
+  );
+  const hasGreenSvg = nonButtonSvgs.some((svg) => isGreenPlayingColor(svg));
+  const isActivelyPlaying =
+    hasEqualizerImg ||
+    hasGreenSvg ||
+    Boolean(
+      rowTrackUri &&
+        Spicetify.Player?.isPlaying?.() &&
+        Spicetify.Player?.data?.item?.uri === rowTrackUri
+    );
+
+  if (isActivelyPlaying) {
+    clearInjectedTrackNumber(col1);
+    return;
+  }
+
+  // Locate Spotify's idle music-note <svg> (♪) inside col 1 (outside the hover Play button)
+  const noteSvg = nonButtonSvgs[0] ?? null;
+  if (!noteSvg || !noteSvg.parentElement) {
+    clearInjectedTrackNumber(col1);
+    return;
+  }
+
+  const ariaRowIdx = Number.parseInt(row.getAttribute("aria-rowindex") ?? "", 10);
+  const trackNumber =
+    Number.isFinite(ariaRowIdx) && ariaRowIdx >= 2 ? ariaRowIdx - 1 : fallbackIndex + 1;
+
+  noteSvg.dataset.lfpHideNoteIcon = "true";
+
+  const titleEl = row.querySelector<HTMLElement>(
+    '[aria-colindex="2"] [dir="auto"], [aria-colindex="2"] .main-trackList-rowTitle, [aria-colindex="2"] a'
+  );
+  const isCurrentPausedTrack = Boolean(titleEl && isGreenPlayingColor(titleEl));
+
+  let numEl = col1.querySelector<HTMLSpanElement>('[data-lfp-injected-num="true"]');
+  if (!numEl) {
+    numEl = document.createElement("span");
+    numEl.className = "lfp-ext-injected-num";
+    numEl.dataset.lfpInjectedNum = "true";
+    noteSvg.parentElement.insertBefore(numEl, noteSvg);
+  }
+  const numText = String(trackNumber);
+  if (numEl.textContent !== numText) {
+    numEl.textContent = numText;
+  }
+  numEl.classList.toggle("lfp-ext-injected-num-active", isCurrentPausedTrack);
+}
+
 /**
  * Enhances all currently rendered track rows on Playlist pages and Local Files pages:
- * 1. Marks numeric index spans in column 1 so regular playlists hide numbers cleanly.
- * 2. Hides per-track cover thumbnails, "Album", and "Date added" columns inside Custom Albums.
+ * 1. Marks numeric index spans in column 1 so regular playlists hide numbers cleanly,
+ *    and replaces Spotify's music-note icon (♪) with real track numbers on Custom Albums.
+ * 2. Hides per-track cover thumbnails, "Album" / "Album or podcast", and "Date added" columns inside Custom Albums.
  * 3. Injects Explicit (E) badges directly inline before the artist name.
  * 4. Turns exact-matching local file artist & album text into clickable Spotify links.
  */
@@ -4121,7 +4246,10 @@ function enhanceVisibleTrackRows(): void {
     enhanceAlbumTracklistColumns(isCustomAlbum, rows);
   }
 
-  for (const row of rows) {
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex];
+    const rowTrackUri = getRowItemUri(row);
+
     // --- 0. Tag pure numeric track index elements in col 1 (never touches play button or playing icon) ---
     if (playlistUri) {
       const col1 = row.querySelector<HTMLElement>('[aria-colindex="1"]');
@@ -4134,12 +4262,14 @@ function enhanceVisibleTrackRows(): void {
           if (
             parent &&
             parent.tagName !== "BUTTON" &&
+            !parent.dataset.lfpInjectedNum &&
             !parent.querySelector("svg, img") &&
             /^\d+$/.test(val)
           ) {
             parent.dataset.lfpTrackNum = "true";
           }
         }
+        syncCustomAlbumTrackNumber(row, col1, rowIndex, isCustomAlbum, rowTrackUri);
       }
     }
 
@@ -4152,7 +4282,6 @@ function enhanceVisibleTrackRows(): void {
     }
 
     // --- 2. Explicit (E) badge injection (playlist-wide + per-track overrides) ---
-    const rowTrackUri = getRowItemUri(row);
     const shouldBeExplicit = rowTrackUri
       ? store.isTrackExplicit(rowTrackUri, playlistUri, false)
       : forceExplicit;
@@ -5788,8 +5917,16 @@ function enhanceEditDetailsModal(): void {
 
   Spicetify.Player.addEventListener("songchange", () => {
     scheduleNowPlayingUpdate(true);
+    scheduleEnhance(false);
     setTimeout(() => scheduleNowPlayingUpdate(true), 120);
-    setTimeout(() => scheduleNowPlayingUpdate(true), 400);
+    setTimeout(() => {
+      scheduleNowPlayingUpdate(true);
+      scheduleEnhance(false);
+    }, 400);
+  });
+
+  Spicetify.Player.addEventListener("onplaypause", () => {
+    scheduleEnhance(false);
   });
 
   bodyMutationObserver = new MutationObserver(() => {
