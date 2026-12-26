@@ -700,6 +700,13 @@ body.lfp-custom-album-page .lfp-ext-view-as-first {
   gap: 16px;
   margin-top: 16px;
   margin-bottom: 16px;
+  flex-shrink: 0;
+}
+
+.lfp-ext-npv-cards.lfp-ext-npv-cards--padded {
+  padding-left: 16px;
+  padding-right: 16px;
+  box-sizing: border-box;
 }
 
 .lfp-ext-npv-card {
@@ -5063,6 +5070,72 @@ function getLocalTrackArtistName(item: any): string {
   return "";
 }
 
+function isNpvScrollContainer(el: HTMLElement): boolean {
+  if (
+    el.hasAttribute("data-overlayscrollbars-viewport") ||
+    el.hasAttribute("data-overlayscrollbars") ||
+    el.classList.contains("os-viewport") ||
+    el.classList.contains("os-host")
+  ) {
+    return true;
+  }
+  try {
+    const oy = getComputedStyle(el).overflowY;
+    return oy === "auto" || oy === "scroll" || oy === "overlay";
+  } catch {
+    return false;
+  }
+}
+
+function findNpvScrollViewport(
+  rightSidebar: HTMLElement,
+  anchor: HTMLElement | null
+): HTMLElement | null {
+  let cur: HTMLElement | null = anchor?.parentElement ?? null;
+  while (cur && cur !== rightSidebar) {
+    if (
+      cur.hasAttribute("data-overlayscrollbars-viewport") ||
+      cur.classList.contains("os-viewport")
+    ) {
+      return cur;
+    }
+    try {
+      const oy = getComputedStyle(cur).overflowY;
+      if (oy === "auto" || oy === "scroll" || oy === "overlay") {
+        return cur;
+      }
+    } catch {
+      // Ignore
+    }
+    cur = cur.parentElement;
+  }
+  return (
+    rightSidebar.querySelector<HTMLElement>("[data-overlayscrollbars-viewport], .os-viewport") ??
+    null
+  );
+}
+
+function findNpvTrackTitleAnchor(
+  scope: HTMLElement,
+  activeItem: any
+): HTMLElement | null {
+  const rawName = String(activeItem?.name ?? "").trim();
+  const normName = rawName ? normalizeExact(rawName) : "";
+  if (!normName) return null;
+
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+  let node: Text | null;
+  while ((node = walker.nextNode() as Text | null)) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest('[data-lfp-npv-cards="true"], header')) continue;
+    const text = normalizeExact(node.nodeValue ?? "");
+    if (text && text === normName) {
+      return parent;
+    }
+  }
+  return null;
+}
+
 function findNpvNextInQueueCard(
   rightSidebar: HTMLElement,
   primaryNpvImg: HTMLImageElement | null
@@ -5082,27 +5155,134 @@ function findNpvNextInQueueCard(
   }
   if (!headingEl) return null;
 
-  // Climb from "Next in queue" heading to the rounded card wrapper holding the next track row
+  const scrollViewport = findNpvScrollViewport(rightSidebar, headingEl);
+
+  // Climb from "Next in queue" heading to the rounded card wrapper holding the next track row,
+  // strictly staying INSIDE the scroll viewport so we never absorb the scroll container itself.
   let card: HTMLElement = headingEl;
+  let foundCardShell = false;
   while (card.parentElement && card.parentElement !== rightSidebar) {
     const parent = card.parentElement;
+    if (parent === scrollViewport || isNpvScrollContainer(parent)) break;
     if (primaryNpvImg && parent.contains(primaryNpvImg)) break;
     if (parent.querySelector('[data-lfp-npv-cards="true"]')) break;
     // Stop before absorbing another sibling card (About the artist / Merch / On tour / Credits)
-    const siblingCardText = (parent.textContent ?? "");
+    const siblingCardText = parent.textContent ?? "";
     if (/\b(about the artist|on tour|merch|credits|related music videos)\b/i.test(siblingCardText)) {
       break;
     }
     card = parent;
-    // Once card contains the 48x48 track image AND has rounded card styling, stop at the card shell
-    const hasTrackImg = Boolean(card.querySelector("img"));
     const cs = getComputedStyle(card);
     const radius = Number.parseFloat(cs.borderRadius || "0");
-    if (hasTrackImg && radius >= 6 && cs.backgroundColor !== "rgba(0, 0, 0, 0)") {
+    const hasBg = cs.backgroundColor !== "rgba(0, 0, 0, 0)" && cs.backgroundColor !== "transparent";
+    const hasTrackRow = Boolean(card.querySelector("img, svg, [draggable='true']"));
+    if (hasTrackRow && radius >= 6 && hasBg) {
+      foundCardShell = true;
       break;
     }
   }
+
+  // Never return a container that wraps the primary cover or sits directly outside the scroll viewport
+  if (primaryNpvImg && card.contains(primaryNpvImg)) return null;
+  if (scrollViewport && !scrollViewport.contains(card)) return null;
+  if (!foundCardShell && scrollViewport && card.parentElement === scrollViewport) {
+    // Likely climbed all the way to the scroll content root instead of the queue card
+    return null;
+  }
+
   return card;
+}
+
+function findNpvInsertLocation(
+  rightSidebar: HTMLElement,
+  primaryNpvImg: HTMLImageElement | null,
+  nextInQueueCard: HTMLElement | null,
+  activeItem: any
+): { insertHost: HTMLElement; insertBeforeEl: HTMLElement | null } | null {
+  const anchorEl = primaryNpvImg ?? findNpvTrackTitleAnchor(rightSidebar, activeItem);
+  const scrollViewport =
+    findNpvScrollViewport(rightSidebar, nextInQueueCard ?? anchorEl) ??
+    findNpvScrollViewport(rightSidebar, null);
+
+  // 1. Preferred: directly before the native "Next in queue" card inside the scroll viewport
+  if (
+    nextInQueueCard?.parentElement &&
+    nextInQueueCard.parentElement !== rightSidebar &&
+    (!scrollViewport ||
+      (scrollViewport.contains(nextInQueueCard.parentElement) &&
+        !isNpvScrollContainer(nextInQueueCard.parentElement)))
+  ) {
+    return {
+      insertHost: nextInQueueCard.parentElement,
+      insertBeforeEl: nextInQueueCard,
+    };
+  }
+
+  // 2. No "Next in queue" card (empty queue, Repeat One, last track, or local file without cover):
+  // Stay strictly INSIDE the scroll viewport and append at the bottom of its vertical content column
+  // so we never escape into the fixed outer sidebar shell or collide with the sticky top header.
+  if (!scrollViewport) return null;
+
+  const insideAnchor =
+    (primaryNpvImg && scrollViewport.contains(primaryNpvImg) ? primaryNpvImg : null) ??
+    findNpvTrackTitleAnchor(scrollViewport, activeItem);
+
+  // Find the top-level scrollable content column directly inside scrollViewport
+  const nonInjectedViewportChildren = Array.from(scrollViewport.children).filter(
+    (c): c is HTMLElement =>
+      c instanceof HTMLElement &&
+      !c.dataset.lfpNpvCards &&
+      !c.classList.contains("os-scrollbar")
+  );
+
+  const initialContentCol: HTMLElement | null =
+    (insideAnchor
+      ? nonInjectedViewportChildren.find((c) => c.contains(insideAnchor)) ?? null
+      : null) ??
+    nonInjectedViewportChildren[0] ??
+    null;
+
+  if (!initialContentCol) return null;
+
+  let contentCol: HTMLElement = initialContentCol;
+
+  // Descend through transparent OverlayScrollbars / layout wrappers to reach the actual padded card stack
+  while (true) {
+    const cs = getComputedStyle(contentCol);
+    const padL = Number.parseFloat(cs.paddingLeft || "0");
+    const isPaddedColumn = padL >= 8 && cs.flexDirection !== "row";
+    if (isPaddedColumn) break;
+
+    const kids: HTMLElement[] = Array.from(contentCol.children).filter(
+      (c): c is HTMLElement =>
+        c instanceof HTMLElement &&
+        !c.dataset.lfpNpvCards &&
+        getComputedStyle(c).position !== "absolute" &&
+        getComputedStyle(c).position !== "fixed"
+    );
+
+    if (kids.length !== 1) break;
+    const onlyChild: HTMLElement = kids[0];
+    if (insideAnchor && onlyChild === insideAnchor) break;
+    // Don't descend into the cover-art-only box or a clipped/horizontal track header
+    const childCs = getComputedStyle(onlyChild);
+    if (
+      childCs.flexDirection === "row" ||
+      childCs.overflow === "hidden" ||
+      childCs.overflowY === "hidden"
+    ) {
+      break;
+    }
+    if (primaryNpvImg && onlyChild.contains(primaryNpvImg) && getCleanText(onlyChild).length === 0) {
+      break;
+    }
+    contentCol = onlyChild;
+  }
+
+  return {
+    insertHost: contentCol,
+    insertBeforeEl: null,
+  };
 }
 
 function renderLocalFileNpvArtistCards(
@@ -5181,27 +5361,21 @@ function renderLocalFileNpvArtistCards(
     return;
   }
 
-  // Locate insertion point: right before "Next in queue" card (matching native Spotify NPV order)
-  let insertHost: HTMLElement | null = null;
-  let insertBeforeEl: HTMLElement | null = null;
-
-  if (nextInQueueCard?.parentElement) {
-    insertHost = nextInQueueCard.parentElement;
-    insertBeforeEl = nextInQueueCard;
-  } else if (primaryNpvImg) {
-    let topBlock: HTMLElement = primaryNpvImg;
-    while (
-      topBlock.parentElement &&
-      topBlock.parentElement !== rightSidebar &&
-      topBlock.parentElement.children.length <= 2
-    ) {
-      topBlock = topBlock.parentElement;
-    }
-    insertHost = topBlock.parentElement;
-    insertBeforeEl = null;
+  // Locate a guaranteed-safe insertion host strictly inside the NPV scroll viewport
+  const location = findNpvInsertLocation(
+    rightSidebar,
+    primaryNpvImg,
+    nextInQueueCard,
+    activeItem
+  );
+  if (!location) {
+    removeInjectedCards();
+    return;
   }
+  const { insertHost, insertBeforeEl } = location;
 
-  if (!insertHost) return;
+  const hostPadL = Number.parseFloat(getComputedStyle(insertHost).paddingLeft || "0");
+  const needsHorizontalPadding = !Number.isFinite(hostPadL) || hostPadL < 8;
 
   let container = insertHost.querySelector<HTMLElement>(':scope > [data-lfp-npv-cards="true"]');
   rightSidebar.querySelectorAll<HTMLElement>('[data-lfp-npv-cards="true"]').forEach((el) => {
@@ -5210,6 +5384,7 @@ function renderLocalFileNpvArtistCards(
 
   const sig = `${profile.uri}|${profile.isFollowing ? "1" : "0"}|${profile.concerts.length}|${profile.merch.length}`;
   if (container && container.dataset.lfpNpvSig === sig) {
+    container.classList.toggle("lfp-ext-npv-cards--padded", needsHorizontalPadding);
     // Ensure it stays directly above Next in queue if Spotify re-mounted the queue card
     if (insertBeforeEl && container.nextElementSibling !== insertBeforeEl) {
       insertHost.insertBefore(container, insertBeforeEl);
@@ -5225,6 +5400,8 @@ function renderLocalFileNpvArtistCards(
   } else if (insertBeforeEl && container.nextElementSibling !== insertBeforeEl) {
     insertHost.insertBefore(container, insertBeforeEl);
   }
+
+  container.classList.toggle("lfp-ext-npv-cards--padded", needsHorizontalPadding);
 
   container.dataset.lfpNpvSig = sig;
   container.textContent = "";
